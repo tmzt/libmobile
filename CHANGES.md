@@ -1485,3 +1485,27 @@ libmobile --features camera-qr` (and `--all-targets`): the one warning,
 `normalized` never used, is the pre-existing one. `cargo test
 --workspace` (190 lib tests) and `cargo test -p libmobile
 --all-features` (283) pass.
+
+## 2026-12-06 15:51 EST — The pointer icon, and keys from a hardware keyboard; 0.5.8
+
+For libmorph's large screens plan
+(`docs/design/20261206_01_LARGE_SCREENS_AND_WINDOWS_PLAN.md` in
+libmorph, approved by the owner on 2026-12-06), decision 3:
+`android::pointer::set_pointer_icon`, which sets
+`View.setPointerIcon` on the activity's decor view. The native content
+view under the pointer has no icon of its own, so the decor view's is
+the one Android resolves.
+
+Also a fix found while testing decision 2 on a Galaxy Tab S9+. With a
+hardware key (`adb shell input keyevent`), Android left touch mode and
+gave focus to the first focusable view: the text input's invisible
+`EditText`. Letters then went into the field and reached the app as
+`TextChanged`, not as key events, even with no text input active. The
+field is now focusable only between `setActive(true)` and
+`setActive(false)`. Checked on the tablet with libmorph's `desktop`
+example: A, Z and Shift+A arrive as keys, and the arrows, Return, Tab,
+Backspace and Delete as before.
+
+Checked: `cargo fmt --all -- --check`; `cargo clippy --workspace
+--all-targets` on the host, and `-p libmobile --all-targets` for
+`aarch64-linux-android`: no warnings; `cargo test --workspace` passes.
