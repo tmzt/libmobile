@@ -2,8 +2,8 @@
 //! `android::camera::start_qr`.
 //!
 //! A QR session is a camera session whose analysis frames also go to the
-//! `libmobile-qr` thread, which reads codes with rqrr (newest frame only;
-//! older ones are dropped). Codes arrive as
+//! `libmobile-qr` thread, which reads codes with libtextcode (newest frame
+//! only; older ones are dropped). Codes arrive as
 //! [`CameraEvent::Qr`](super::CameraEvent::Qr). While a code is found but
 //! not read:
 //!
@@ -122,7 +122,9 @@ pub struct QrOptions {
     /// Default `Some(PreviewOptions::default())`.
     pub preview: Option<PreviewOptions>,
     /// Repair terminal-rendered QR line spacing up to eight frame rows.
-    /// Default `false`, preserving the standard short-gap repair.
+    /// Default `false`, preserving the standard short-gap repair. Either
+    /// way, a code drawn with half blocks in a terminal that no other pass
+    /// reads is straightened and read.
     pub terminal_qr_compatibility: bool,
 }
 

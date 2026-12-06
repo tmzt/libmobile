@@ -1,253 +1,58 @@
-//! Finding and reading QR codes in a grey frame (plan 6.1 and 9): the
-//! decoder behind a private trait, the measurements auto zoom needs, the
-//! 2 × 2 retry for moiré, and the luma statistics of the screen test (7.1).
+//! Finding and reading QR codes in a grey frame (plan 6.1 and 9): an
+//! adapter over libtextcode 0.1.0's reader, which libmobile's own reader
+//! became (libtextcode's QR reader extraction plan, decision 9). Here are
+//! what libtextcode leaves to its callers: the frame handed to the QR
+//! thread, the scanner's options for `QrOptions`, what the controller acts
+//! on, and the luma statistics of the screen test (7.1) with its
+//! thresholds.
 //!
 //! Everything here runs on the `libmobile-qr` thread (or a host test); it
 //! never touches the camera.
 
+pub(crate) use libtextcode::{Code, Measure};
+use libtextcode::{GapRepair, LumaStats, ScanOptions, Scanner};
+
 use super::{QR_RETRY_MODULE_PX, QR_SAT_FRACTION, QR_SAT_LEVEL, QR_SAT_MEAN};
 
-/// A screen's terminal renderer can leave a bounded bright inter-line gap
-/// between dark blobs. Keep this repair deliberately conservative: it must not
-/// turn an ordinary QR's white modules into dark pixels.
-const QR_GAP_MIN_CONTRAST: u8 = 24;
-const QR_GAP_MAX_ROWS: usize = 2;
-const QR_TERMINAL_GAP_MAX_ROWS: usize = 8;
-const QR_GAP_MIN_OVERLAP_PX: usize = 3;
-const QR_GAP_MIN_OVERLAP_FRACTION: f32 = 0.6;
-
-/// A greyscale image, rows packed: the analysis stream's Y plane as the
-/// sensor delivers it (not turned upright).
+/// A greyscale image as the sensor delivers it (not turned upright): the
+/// analysis stream's Y plane, `height` rows of `stride` bytes, of which the
+/// first `width` are pixels. Owned, to cross to the QR thread; scanned in
+/// place, padding and all, as a [`libtextcode::Luma`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GreyFrame {
     pub width: usize,
     pub height: usize,
-    /// `width × height` bytes, 0 black to 255 white.
+    /// Bytes from one row to the next, at least `width`.
+    pub stride: usize,
+    /// At least `(height − 1) × stride + width` bytes, 0 black to 255
+    /// white.
     pub data: Vec<u8>,
 }
 
 impl GreyFrame {
-    fn at(&self, x: usize, y: usize) -> u8 {
-        self.data[y * self.width + x]
+    /// The rows of a Y plane `y` with its row stride, copied as they are
+    /// (one copy of the plane, no repacking). `None` when the plane is
+    /// shorter than its rows.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn from_plane(width: usize, height: usize, stride: usize, y: &[u8]) -> Option<Self> {
+        let len = height
+            .checked_sub(1)?
+            .checked_mul(stride)?
+            .checked_add(width)?;
+        (stride >= width).then_some(())?;
+        Some(Self {
+            width,
+            height,
+            stride,
+            data: y.get(..len)?.to_vec(),
+        })
     }
 
-    /// Repair short bright rows that split one horizontal dark blob into two.
-    ///
-    /// The threshold is derived from this frame's luma range, rather than a
-    /// camera-specific level. Only the intersection of similarly wide blobs
-    /// is filled, and only when every pixel in the intervening rows is bright
-    /// in the standard mode. Terminal compatibility additionally requires
-    /// those rows to contain no other dark spans and allows wider gaps. This
-    /// leaves a flat frame and ordinary QR pixels alone.
-    fn normalized(&self) -> Option<GreyFrame> {
-        self.normalized_with(false)
-    }
-
-    fn normalized_with(&self, terminal_qr_compatibility: bool) -> Option<GreyFrame> {
-        let pixels = self.width.checked_mul(self.height)?;
-        if self.width == 0 || self.height == 0 || self.data.len() < pixels {
-            return None;
-        }
-
-        let (min_luma, max_luma) = self.data[..pixels]
-            .iter()
-            .copied()
-            .fold((u8::MAX, u8::MIN), |(min, max), value| {
-                (min.min(value), max.max(value))
-            });
-        let contrast = max_luma - min_luma;
-        if contrast < QR_GAP_MIN_CONTRAST {
-            return None;
-        }
-        // The midpoint separates the two dominant sides of a screen image,
-        // while still adapting to exposure and dark terminal backgrounds.
-        let threshold = min_luma.saturating_add(contrast / 2);
-        let spans = (0..self.height)
-            .map(|y| {
-                let mut row = Vec::new();
-                let mut x = 0;
-                while x < self.width {
-                    while x < self.width && self.at(x, y) > threshold {
-                        x += 1;
-                    }
-                    let start = x;
-                    while x < self.width && self.at(x, y) <= threshold {
-                        x += 1;
-                    }
-                    if start < x {
-                        row.push((start, x));
-                    }
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-
-        let max_gap_rows = if terminal_qr_compatibility {
-            QR_TERMINAL_GAP_MAX_ROWS
-        } else {
-            QR_GAP_MAX_ROWS
-        };
-        let mut repaired = self.clone();
-        for y0 in 0..self.height {
-            let y1_end = y0
-                .saturating_add(max_gap_rows + 1)
-                .min(self.height.saturating_sub(1));
-            for y1 in y0 + 2..=y1_end {
-                for &(a0, a1) in &spans[y0] {
-                    for &(b0, b1) in &spans[y1] {
-                        let x0 = a0.max(b0);
-                        let x1 = a1.min(b1);
-                        let overlap = x1.saturating_sub(x0);
-                        let narrower = (a1 - a0).min(b1 - b0);
-                        let gap_is_valid = if terminal_qr_compatibility {
-                            (y0 + 1..y1).all(|y| spans[y].is_empty())
-                        } else {
-                            (y0 + 1..y1).all(|y| (x0..x1).all(|x| self.at(x, y) > threshold))
-                        };
-                        if overlap < QR_GAP_MIN_OVERLAP_PX
-                            || (overlap as f32) < narrower as f32 * QR_GAP_MIN_OVERLAP_FRACTION
-                            || !gap_is_valid
-                        {
-                            continue;
-                        }
-                        for y in y0 + 1..y1 {
-                            for x in x0..x1 {
-                                repaired.data[y * self.width + x] = min_luma;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        (repaired != *self).then_some(repaired)
-    }
-
-    /// The frame with its reflectance reversed (255 − each value): a light
-    /// code on a dark ground, which ISO/IEC 18004 allows and rqrr does not
-    /// look for, becomes dark on light.
-    fn inverted(&self) -> GreyFrame {
-        GreyFrame {
-            width: self.width,
-            height: self.height,
-            data: self.data.iter().map(|v| 255 - v).collect(),
-        }
-    }
-
-    /// The frame box-filtered 2 × 2 (half the size, each pixel the mean of
-    /// four): a screen's pixel grid at the code's scale averages out.
-    pub(crate) fn halved(&self) -> GreyFrame {
-        let (w, h) = (self.width / 2, self.height / 2);
-        let mut data = Vec::with_capacity(w * h);
-        for y in 0..h {
-            for x in 0..w {
-                let sum = self.at(2 * x, 2 * y) as u32
-                    + self.at(2 * x + 1, 2 * y) as u32
-                    + self.at(2 * x, 2 * y + 1) as u32
-                    + self.at(2 * x + 1, 2 * y + 1) as u32;
-                data.push(((sum + 2) / 4) as u8);
-            }
-        }
-        GreyFrame {
-            width: w,
-            height: h,
-            data,
-        }
-    }
-}
-
-/// One code a decoder saw. Corners are in frame pixels: the code's top-left,
-/// top-right, bottom-right and bottom-left.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Detection {
-    /// Read.
-    Decoded {
-        bytes: Vec<u8>,
-        corners: [(f32, f32); 4],
-        /// QR version 1..=40.
-        version: u8,
-        /// Modules per side.
-        modules: u32,
-    },
-    /// Its finder patterns were found, but it did not decode.
-    Found {
-        corners: [(f32, f32); 4],
-        modules: u32,
-    },
-}
-
-impl Detection {
-    fn corners(&self) -> [(f32, f32); 4] {
-        match self {
-            Self::Decoded { corners, .. } | Self::Found { corners, .. } => *corners,
-        }
-    }
-
-    fn modules(&self) -> u32 {
-        match self {
-            Self::Decoded { modules, .. } | Self::Found { modules, .. } => *modules,
-        }
-    }
-
-    fn scaled(self, s: f32) -> Self {
-        let scale = |c: [(f32, f32); 4]| c.map(|(x, y)| (x * s, y * s));
-        match self {
-            Self::Decoded {
-                bytes,
-                corners,
-                version,
-                modules,
-            } => Self::Decoded {
-                bytes,
-                corners: scale(corners),
-                version,
-                modules,
-            },
-            Self::Found { corners, modules } => Self::Found {
-                corners: scale(corners),
-                modules,
-            },
-        }
-    }
-}
-
-/// A QR decoder (plan 9): rqrr today; rxing could replace it under a later
-/// feature.
-pub(crate) trait Decoder: Send {
-    fn scan(&mut self, grey: &GreyFrame) -> Vec<Detection>;
-}
-
-/// rqrr 0.11: quirc's detector and decoder in Rust.
-#[derive(Default)]
-pub(crate) struct Rqrr;
-
-impl Decoder for Rqrr {
-    fn scan(&mut self, grey: &GreyFrame) -> Vec<Detection> {
-        if grey.width < 21 || grey.height < 21 || grey.data.len() < grey.width * grey.height {
-            return Vec::new();
-        }
-        let mut prepared =
-            rqrr::PreparedImage::prepare_from_greyscale(grey.width, grey.height, |x, y| {
-                grey.at(x, y)
-            });
-        prepared
-            .detect_grids()
-            .into_iter()
-            .map(|grid| {
-                use rqrr::BitGrid;
-                let corners = grid.bounds.map(|p| (p.x as f32, p.y as f32));
-                let modules = grid.grid.size() as u32;
-                let mut bytes = Vec::new();
-                match grid.decode_to(&mut bytes) {
-                    Ok(meta) => Detection::Decoded {
-                        bytes,
-                        corners,
-                        version: meta.version.0.clamp(1, 40) as u8,
-                        modules,
-                    },
-                    Err(_) => Detection::Found { corners, modules },
-                }
-            })
-            .collect()
+    /// The frame as libtextcode reads it, without a copy. `None` when it
+    /// is not a frame libtextcode takes (empty, over its size limit, or
+    /// short).
+    pub(crate) fn luma(&self) -> Option<libtextcode::Luma<'_>> {
+        libtextcode::Luma::new(self.width, self.height, self.stride, &self.data).ok()
     }
 }
 
@@ -256,52 +61,6 @@ pub(crate) type FracBox = (f32, f32, f32, f32);
 
 /// The central 50 % of the frame.
 pub(crate) const CENTRE: FracBox = (0.25, 0.25, 0.75, 0.75);
-
-/// Where a code sits and how big its modules are (plan 6.1).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Measure {
-    /// Mean edge length over modules per side, in frame pixels.
-    pub module_px: f32,
-    /// The code's centre from the frame's centre, per axis, as fractions of
-    /// half the frame's width and height (0 centred, 1 at the edge).
-    pub offset: (f32, f32),
-    /// Half the code's bounding box, per axis, in the same units.
-    pub half: (f32, f32),
-    /// Its bounding box in frame fractions.
-    pub bbox: FracBox,
-}
-
-impl Measure {
-    pub(crate) fn of(corners: &[(f32, f32); 4], modules: u32, width: usize, height: usize) -> Self {
-        let edge =
-            |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-        let side = (0..4)
-            .map(|i| edge(corners[i], corners[(i + 1) % 4]))
-            .sum::<f32>()
-            / 4.0;
-        let (w, h) = (width.max(1) as f32, height.max(1) as f32);
-        let xs = corners.map(|c| c.0);
-        let ys = corners.map(|c| c.1);
-        let min = |v: [f32; 4]| v.into_iter().fold(f32::INFINITY, f32::min);
-        let max = |v: [f32; 4]| v.into_iter().fold(f32::NEG_INFINITY, f32::max);
-        let (x0, x1, y0, y1) = (min(xs), max(xs), min(ys), max(ys));
-        let (hw, hh) = (w / 2.0, h / 2.0);
-        Measure {
-            module_px: side / modules.max(1) as f32,
-            offset: (
-                ((x0 + x1) / 2.0 - hw).abs() / hw,
-                ((y0 + y1) / 2.0 - hh).abs() / hh,
-            ),
-            half: ((x1 - x0) / 2.0 / hw, (y1 - y0) / 2.0 / hh),
-            bbox: (
-                (x0 / w).clamp(0.0, 1.0),
-                (y0 / h).clamp(0.0, 1.0),
-                (x1 / w).clamp(0.0, 1.0),
-                (y1 / h).clamp(0.0, 1.0),
-            ),
-        }
-    }
-}
 
 /// The luma of an area (plan 7.1), sampling every second pixel each way.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -312,23 +71,10 @@ pub(crate) struct Luma {
 }
 
 impl Luma {
-    pub(crate) fn of(grey: &GreyFrame, area: FracBox) -> Option<Luma> {
-        let (w, h) = (grey.width as f32, grey.height as f32);
-        let px = |f: f32, n: f32| ((f * n).round().max(0.0) as usize).min(n as usize);
-        let (x0, x1) = (px(area.0, w), px(area.2, w));
-        let (y0, y1) = (px(area.1, h), px(area.3, h));
-        let (mut sum, mut sat, mut n) = (0u64, 0u64, 0u64);
-        for y in (y0..y1).step_by(2) {
-            for x in (x0..x1).step_by(2) {
-                let v = grey.at(x, y);
-                sum += v as u64;
-                sat += (v >= QR_SAT_LEVEL) as u64;
-                n += 1;
-            }
-        }
-        (n > 0).then(|| Luma {
-            mean: sum as f32 / n as f32,
-            p_sat: sat as f32 / n as f32,
+    pub(crate) fn of(frame: &libtextcode::Luma<'_>, area: FracBox) -> Option<Luma> {
+        LumaStats::of(frame, area, QR_SAT_LEVEL).map(|s| Luma {
+            mean: s.mean,
+            p_sat: s.p_sat,
         })
     }
 
@@ -349,13 +95,15 @@ pub(crate) enum Target {
     Missed,
 }
 
-/// A code that was read: its payload, its corners in frame pixels and its
-/// version.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Read {
-    pub bytes: Vec<u8>,
-    pub corners: [(f32, f32); 4],
-    pub version: u8,
+impl From<libtextcode::Target> for Target {
+    fn from(target: libtextcode::Target) -> Self {
+        match target {
+            libtextcode::Target::Decoded(m) => Self::Decoded(m),
+            libtextcode::Target::Found(m) => Self::Found(m),
+            // `Missed`, and any later kind the controller cannot act on.
+            _ => Self::Missed,
+        }
+    }
 }
 
 /// One analysed frame: the codes read, and what auto zoom and exposure
@@ -364,111 +112,61 @@ pub(crate) struct Read {
 pub(crate) struct Scan {
     pub width: usize,
     pub height: usize,
-    /// The codes read.
-    pub codes: Vec<Read>,
+    /// The codes read, each with the pass that read it.
+    pub codes: Vec<Code>,
     pub target: Target,
     /// Over the target's bounding box, or the central 50 % when missed.
     pub luma: Option<Luma>,
 }
 
-fn decoded(found: &[Detection]) -> bool {
-    found.iter().any(|d| matches!(d, Detection::Decoded { .. }))
+/// The scanner's options for a QR session. Every pass is on: the gap
+/// repair (`terminal_qr_compatibility` widens it to a terminal's line
+/// spacing), the inverted frame, the 2 × 2 retry from
+/// `QR_RETRY_MODULE_PX`, and the straightener for codes drawn with half
+/// blocks in a terminal, in every mode.
+pub(crate) fn options(terminal_qr_compatibility: bool) -> ScanOptions {
+    ScanOptions {
+        gap_repair: if terminal_qr_compatibility {
+            GapRepair::Terminal
+        } else {
+            GapRepair::Standard
+        },
+        invert: true,
+        retry_halved_px: QR_RETRY_MODULE_PX,
+        straighten: true,
+    }
 }
 
-/// Scan `frame`, first gap-repaired when the repair changes it, then as it
-/// is when that does not decode.
-fn scan_repaired(
-    decoder: &mut dyn Decoder,
-    frame: &GreyFrame,
-    terminal_qr_compatibility: bool,
-) -> Vec<Detection> {
-    if let Some(normalized) = frame.normalized_with(terminal_qr_compatibility) {
-        let found = decoder.scan(&normalized);
-        if decoded(&found) {
-            return found;
-        }
-    }
-    decoder.scan(frame)
+/// Scan `grey` with rqrr, through libtextcode's passes with
+/// [`options`]`(terminal_qr_compatibility)`.
+pub(crate) fn analyse(grey: &GreyFrame, terminal_qr_compatibility: bool) -> Scan {
+    analyse_with(&mut Scanner::new(options(terminal_qr_compatibility)), grey)
 }
 
-/// Scan `grey` with `decoder`. When `terminal_qr_compatibility` is enabled,
-/// the analyzer also tries the wider terminal line-spacing repair; when it
-/// does not decode, the original frame remains the fallback. When that finds
-/// no code at all, the inverted frame is scanned the same way, so a light
-/// code on a dark ground (a QR drawn in a dark terminal's foreground) reads;
-/// a code found but not decoded is never inverted. When a code is found with
-/// modules of at least `QR_RETRY_MODULE_PX` but nothing decodes, the frame
-/// it was found in (inverted or not) is scanned again box-filtered 2 × 2,
-/// once. The luma statistics are always of `grey` itself.
-pub(crate) fn analyse(
-    decoder: &mut dyn Decoder,
-    grey: &GreyFrame,
-    terminal_qr_compatibility: bool,
-) -> Scan {
-    let measure = |d: &Detection| Measure::of(&d.corners(), d.modules(), grey.width, grey.height);
-    let mut found = scan_repaired(decoder, grey, terminal_qr_compatibility);
-    let mut inverted = None;
-    if found.is_empty() {
-        let frame = grey.inverted();
-        found = scan_repaired(decoder, &frame, terminal_qr_compatibility);
-        inverted = Some(frame);
-    }
-    if !decoded(&found)
-        && found
-            .iter()
-            .any(|d| measure(d).module_px >= QR_RETRY_MODULE_PX)
-    {
-        let half = inverted.as_ref().unwrap_or(grey).halved();
-        let retry: Vec<Detection> = decoder
-            .scan(&half)
-            .into_iter()
-            .map(|d| d.scaled(2.0))
-            .collect();
-        if decoded(&retry) {
-            found = retry;
-        }
-    }
-    let largest = |want_decoded: bool| {
-        found
-            .iter()
-            .filter(|d| matches!(d, Detection::Decoded { .. }) == want_decoded)
-            .map(&measure)
-            .max_by(|a, b| {
-                let area = |m: &Measure| (m.bbox.2 - m.bbox.0) * (m.bbox.3 - m.bbox.1);
-                area(a).total_cmp(&area(b))
-            })
+/// Scan `grey` with `scanner`. The luma statistics are always of `grey`
+/// itself, never of a frame a pass made from it.
+pub(crate) fn analyse_with(scanner: &mut Scanner, grey: &GreyFrame) -> Scan {
+    let Some(frame) = grey.luma() else {
+        return Scan {
+            width: grey.width,
+            height: grey.height,
+            codes: Vec::new(),
+            target: Target::Missed,
+            luma: None,
+        };
     };
-    let target = match (largest(true), largest(false)) {
-        (Some(m), _) => Target::Decoded(m),
-        (None, Some(m)) => Target::Found(m),
-        (None, None) => Target::Missed,
-    };
+    let scan = scanner.scan(frame);
+    let target = Target::from(scan.target);
     let area = match target {
         Target::Decoded(m) | Target::Found(m) => m.bbox,
         Target::Missed => CENTRE,
     };
-    let codes = found
-        .into_iter()
-        .filter_map(|d| match d {
-            Detection::Decoded {
-                bytes,
-                corners,
-                version,
-                ..
-            } => Some(Read {
-                bytes,
-                corners,
-                version,
-            }),
-            Detection::Found { .. } => None,
-        })
-        .collect();
     Scan {
-        width: grey.width,
-        height: grey.height,
-        codes,
+        width: scan.width,
+        height: scan.height,
+        codes: scan.codes,
         target,
-        luma: Luma::of(grey, area),
+        luma: Luma::of(&frame, area),
     }
 }
 
@@ -485,6 +183,10 @@ pub(crate) fn turn_point((x, y): (f32, f32), quarter_turns: u8) -> (f32, f32) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use libtextcode::{Decoder, Detection, Pass};
+
     use super::*;
 
     /// A frame `size × size` (white) with `payload` rendered as a QR code of
@@ -517,10 +219,41 @@ pub(crate) mod tests {
                 }
             }
         }
+        packed(frame.0, frame.1, data)
+    }
+
+    /// A frame with rows packed.
+    fn packed(width: usize, height: usize, data: Vec<u8>) -> GreyFrame {
         GreyFrame {
-            width: frame.0,
-            height: frame.1,
+            width,
+            height,
+            stride: width,
             data,
+        }
+    }
+
+    /// The same frame with `pad` bytes of `fill` after every row, as a
+    /// camera's Y plane often has.
+    fn padded(grey: &GreyFrame, pad: usize, fill: u8) -> GreyFrame {
+        let stride = grey.width + pad;
+        let mut data = Vec::with_capacity(stride * grey.height);
+        for row in grey.data.chunks(grey.stride).take(grey.height) {
+            data.extend_from_slice(&row[..grey.width]);
+            data.extend(std::iter::repeat_n(fill, pad));
+        }
+        GreyFrame {
+            width: grey.width,
+            height: grey.height,
+            stride,
+            data,
+        }
+    }
+
+    /// The inverted frame (255 − each value).
+    fn inverted(grey: &GreyFrame) -> GreyFrame {
+        GreyFrame {
+            data: grey.data.iter().map(|v| 255 - v).collect(),
+            ..grey.clone()
         }
     }
 
@@ -536,7 +269,7 @@ pub(crate) mod tests {
         for module in [3usize, 4, 6, 10] {
             let side = (n + 8) * module;
             let grey = render(payload, module, (side + 40, side + 20), (20, 10));
-            let scan = analyse(&mut Rqrr, &grey, false);
+            let scan = analyse(&grey, false);
             assert_eq!(scan.codes.len(), 1, "module {module}");
             assert_eq!(scan.codes[0].bytes, payload.as_bytes());
             let Target::Decoded(m) = scan.target else {
@@ -551,16 +284,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plane_with_row_padding_reads_as_its_packed_rows() {
+        let payload = "https://example.com/pair?k=0123456789";
+        let side = (modules_of(payload) + 8) * 4;
+        let grey = render(payload, 4, (side + 40, side + 20), (20, 10));
+        // Dark padding: were it read as pixels, the frame would change.
+        let plane = padded(&grey, 24, 0);
+        let copied =
+            GreyFrame::from_plane(plane.width, plane.height, plane.stride, &plane.data).unwrap();
+        assert_eq!(copied.stride, grey.width + 24);
+        // The last row's padding is not needed, and not copied.
+        assert_eq!(copied.data.len(), plane.data.len() - 24);
+        for compatibility in [false, true] {
+            assert_eq!(
+                analyse(&copied, compatibility),
+                analyse(&grey, compatibility)
+            );
+        }
+        // A plane shorter than its rows is refused.
+        let short = &plane.data[..plane.data.len() - 25];
+        assert_eq!(
+            GreyFrame::from_plane(plane.width, plane.height, plane.stride, short),
+            None
+        );
+        assert_eq!(GreyFrame::from_plane(10, 2, 9, &[0; 64]), None);
+        assert_eq!(GreyFrame::from_plane(10, 0, 10, &[0; 64]), None);
+    }
+
+    #[test]
     fn nothing_in_a_blank_frame() {
-        let grey = GreyFrame {
-            width: 64,
-            height: 48,
-            data: vec![128; 64 * 48],
-        };
-        let scan = analyse(&mut Rqrr, &grey, false);
+        let grey = packed(64, 48, vec![128; 64 * 48]);
+        let scan = analyse(&grey, false);
         assert_eq!(scan.target, Target::Missed);
         assert!(scan.codes.is_empty());
         assert_eq!(scan.luma.unwrap().mean, 128.0);
+    }
+
+    #[test]
+    fn a_frame_libtextcode_does_not_take_is_missed() {
+        let empty = packed(0, 0, Vec::new());
+        let scan = analyse(&empty, true);
+        assert_eq!(scan.target, Target::Missed);
+        assert!(scan.codes.is_empty());
+        assert_eq!(scan.luma, None);
     }
 
     #[test]
@@ -576,12 +342,8 @@ pub(crate) mod tests {
 
     #[test]
     fn luma_and_the_screen_test() {
-        let mut grey = GreyFrame {
-            width: 100,
-            height: 100,
-            data: vec![100; 100 * 100],
-        };
-        let luma = Luma::of(&grey, (0.0, 0.0, 1.0, 1.0)).unwrap();
+        let mut grey = packed(100, 100, vec![100; 100 * 100]);
+        let luma = Luma::of(&grey.luma().unwrap(), (0.0, 0.0, 1.0, 1.0)).unwrap();
         assert_eq!((luma.mean, luma.p_sat), (100.0, 0.0));
         assert!(!luma.overexposed());
         // A tenth of the samples saturated: overexposed.
@@ -590,28 +352,15 @@ pub(crate) mod tests {
                 grey.data[y * 100 + x] = 250;
             }
         }
-        let luma = Luma::of(&grey, (0.0, 0.0, 1.0, 1.0)).unwrap();
+        let luma = Luma::of(&grey.luma().unwrap(), (0.0, 0.0, 1.0, 1.0)).unwrap();
         assert!((luma.p_sat - 0.1).abs() < 1e-6, "{}", luma.p_sat);
         assert!(luma.overexposed());
         // A bright mean without saturation: overexposed too.
-        let bright = GreyFrame {
-            width: 10,
-            height: 10,
-            data: vec![210; 100],
-        };
+        let bright = packed(10, 10, vec![210; 100]);
+        let bright = bright.luma().unwrap();
         assert!(Luma::of(&bright, CENTRE).unwrap().overexposed());
         // An empty area has no statistics.
         assert_eq!(Luma::of(&bright, (0.5, 0.5, 0.5, 0.5)), None);
-    }
-
-    #[test]
-    fn halving_averages_two_by_two() {
-        let grey = GreyFrame {
-            width: 4,
-            height: 2,
-            data: vec![0, 255, 10, 10, 255, 0, 10, 10],
-        };
-        assert_eq!(grey.halved().data, [128, 10]);
     }
 
     /// A screen's pixel grid at a code's scale: a dark dot at every odd
@@ -621,7 +370,7 @@ pub(crate) mod tests {
     fn with_pixel_grid(mut grey: GreyFrame) -> GreyFrame {
         for y in (1..grey.height).step_by(2) {
             for x in (1..grey.width).step_by(2) {
-                let i = y * grey.width + x;
+                let i = y * grey.stride + x;
                 if grey.data[i] > 128 {
                     grey.data[i] = 0;
                 }
@@ -637,84 +386,24 @@ pub(crate) mod tests {
         let side = (modules_of(payload) + 8) * module;
         let clean = render(payload, module, (side + 40, side + 40), (20, 20));
         let grey = with_pixel_grid(clean);
-        // Without the retry the grid defeats the decoder.
-        let direct = Rqrr.scan(&grey);
-        assert!(
-            !direct
-                .iter()
-                .any(|d| matches!(d, Detection::Decoded { .. })),
-            "{direct:?}"
-        );
+        // Without the retry (and the straightener) the grid defeats the
+        // decoder.
+        let mut without = Scanner::new(ScanOptions {
+            retry_halved_px: f32::INFINITY,
+            straighten: false,
+            ..options(false)
+        });
+        let direct = analyse_with(&mut without, &grey);
+        assert!(direct.codes.is_empty(), "{:?}", direct.target);
         // With it, the halved frame reads, and corners are in full pixels.
-        let scan = analyse(&mut Rqrr, &grey, false);
+        let scan = analyse(&grey, false);
         assert_eq!(scan.codes.len(), 1, "{:?}", scan.target);
         assert_eq!(scan.codes[0].bytes, payload.as_bytes());
+        assert_eq!(scan.codes[0].pass, Pass::Halved);
         let Target::Decoded(m) = scan.target else {
             panic!("{:?}", scan.target);
         };
         assert!((m.module_px - module as f32).abs() < 1.0, "{}", m.module_px);
-    }
-
-    #[test]
-    fn terminal_gap_normalization_is_adaptive_and_bounded() {
-        let flat = GreyFrame {
-            width: 24,
-            height: 16,
-            data: vec![128; 24 * 16],
-        };
-        assert_eq!(flat.normalized(), None);
-
-        let payload = "https://example.com/pair?k=ordinary";
-        let side = (modules_of(payload) + 8) * 3;
-        let ordinary = render(payload, 3, (side + 12, side + 12), (6, 6));
-        assert_eq!(ordinary.normalized(), None);
-
-        let mut gaps = GreyFrame {
-            width: 24,
-            height: 16,
-            data: vec![220; 24 * 16],
-        };
-        for y in [2, 5, 8, 10] {
-            for x in 4..20 {
-                gaps.data[y * gaps.width + x] = 20;
-            }
-        }
-        let repaired = gaps.normalized().expect("short overlapping gaps");
-        assert_eq!((repaired.width, repaired.height), (gaps.width, gaps.height));
-        assert_eq!(repaired.data.len(), gaps.data.len());
-        for y in [3, 4, 6, 7, 9] {
-            assert!(
-                repaired.data[y * repaired.width + 4..y * repaired.width + 20]
-                    .iter()
-                    .all(|&v| v == 20)
-            );
-        }
-        assert_eq!(repaired.data[0], gaps.data[0]);
-
-        let mut non_overlapping = GreyFrame {
-            width: 24,
-            height: 8,
-            data: vec![220; 24 * 8],
-        };
-        for x in 1..8 {
-            non_overlapping.data[24 + x] = 20;
-        }
-        for x in 12..20 {
-            non_overlapping.data[3 * 24 + x] = 20;
-        }
-        assert_eq!(non_overlapping.normalized(), None);
-
-        let mut over_limit = GreyFrame {
-            width: 24,
-            height: 14,
-            data: vec![220; 24 * 14],
-        };
-        for y in [1, 11] {
-            for x in 4..20 {
-                over_limit.data[y * 24 + x] = 20;
-            }
-        }
-        assert_eq!(over_limit.normalized(), None);
     }
 
     #[test]
@@ -734,30 +423,16 @@ pub(crate) mod tests {
                 damaged.data[y * damaged.width + x] = 220;
             }
         }
-        assert!(damaged.normalized_with(true).is_some());
-        assert!(damaged.normalized().is_none());
 
-        let clean_scan = analyse(&mut Rqrr, &clean, true);
+        let clean_scan = analyse(&clean, true);
         assert_eq!(clean_scan.codes[0].bytes, payload.as_bytes());
-        let repaired_scan = analyse(&mut Rqrr, &damaged, true);
+        let repaired_scan = analyse(&damaged, true);
         assert_eq!(repaired_scan.codes[0].bytes, payload.as_bytes());
+        assert_eq!(repaired_scan.codes[0].pass, Pass::GapRepaired);
         assert_eq!(
             (repaired_scan.width, repaired_scan.height),
             (damaged.width, damaged.height)
         );
-    }
-
-    /// Rqrr, recording each frame it is given.
-    #[derive(Default)]
-    struct Recording {
-        frames: Vec<GreyFrame>,
-    }
-
-    impl Decoder for Recording {
-        fn scan(&mut self, grey: &GreyFrame) -> Vec<Detection> {
-            self.frames.push(grey.clone());
-            Rqrr.scan(grey)
-        }
     }
 
     #[test]
@@ -766,63 +441,121 @@ pub(crate) mod tests {
         let module = 4;
         let side = (modules_of(payload) + 8) * module;
         let normal = render(payload, module, (side + 40, side + 40), (20, 20));
-        let inverted = normal.inverted();
-        assert_eq!(inverted.inverted(), normal);
-        // rqrr alone does not find a light code on a dark ground.
-        assert!(Rqrr.scan(&inverted).is_empty());
+        let light_on_dark = inverted(&normal);
 
         for compatibility in [false, true] {
-            // The normal code reads on the first pass; nothing is inverted.
-            let mut decoder = Recording::default();
-            let scan = analyse(&mut decoder, &normal, compatibility);
+            // The normal code reads on the first pass.
+            let scan = analyse(&normal, compatibility);
             assert_eq!(scan.codes.len(), 1);
             assert_eq!(scan.codes[0].bytes, payload.as_bytes());
-            assert_eq!(decoder.frames, std::slice::from_ref(&normal));
+            assert_eq!(scan.codes[0].pass, Pass::Plain);
 
-            // The inverted one reads on the second, with the same geometry.
-            let mut decoder = Recording::default();
-            let scan = analyse(&mut decoder, &inverted, compatibility);
+            // The inverted one reads on the inverted pass, with the same
+            // geometry.
+            let scan = analyse(&light_on_dark, compatibility);
             assert_eq!(scan.codes.len(), 1, "{:?}", scan.target);
             assert_eq!(scan.codes[0].bytes, payload.as_bytes());
-            assert_eq!(decoder.frames, [inverted.clone(), normal.clone()]);
+            assert_eq!(scan.codes[0].pass, Pass::Inverted);
             let Target::Decoded(m) = scan.target else {
                 panic!("{:?}", scan.target);
             };
             assert!((m.module_px - module as f32).abs() < 0.6, "{}", m.module_px);
             // The luma is the frame's own, not the inverted frame's.
-            assert_eq!(scan.luma, Luma::of(&inverted, m.bbox));
+            assert_eq!(scan.luma, Luma::of(&light_on_dark.luma().unwrap(), m.bbox));
         }
+    }
+
+    /// A decoder that records the first pixel of each frame it is given
+    /// and finds what `found` says, read or not.
+    struct Recording {
+        firsts: Arc<Mutex<Vec<u8>>>,
+        found: Vec<Detection>,
+    }
+
+    impl Decoder for Recording {
+        fn detect(&mut self, frame: &libtextcode::Luma<'_>) -> Vec<Detection> {
+            self.firsts.lock().unwrap().push(frame.at(0, 0));
+            self.found.clone()
+        }
+    }
+
+    fn recording(found: Vec<Detection>, compatibility: bool) -> (Scanner, Arc<Mutex<Vec<u8>>>) {
+        let firsts = Arc::new(Mutex::new(Vec::new()));
+        let decoder = Recording {
+            firsts: firsts.clone(),
+            found,
+        };
+        let scanner = Scanner::with_decoder(Box::new(decoder), options(compatibility));
+        (scanner, firsts)
     }
 
     #[test]
     fn a_found_code_is_not_inverted_and_a_blank_frame_is_once() {
-        /// Finds a code it cannot read, small enough for no 2 × 2 retry.
-        struct FoundOnly(usize);
-        impl Decoder for FoundOnly {
-            fn scan(&mut self, _: &GreyFrame) -> Vec<Detection> {
-                self.0 += 1;
-                vec![Detection::Found {
-                    corners: [(10.0, 10.0), (35.0, 10.0), (35.0, 35.0), (10.0, 35.0)],
-                    modules: 25,
-                }]
-            }
-        }
-        let grey = GreyFrame {
-            width: 64,
-            height: 48,
-            data: vec![128; 64 * 48],
+        let grey = packed(64, 48, vec![128; 64 * 48]);
+        // Finds a code it cannot read, small enough for no 2 × 2 retry.
+        let found = Detection::Found {
+            corners: [(10.0, 10.0), (35.0, 10.0), (35.0, 35.0), (10.0, 35.0)],
+            modules: 25,
         };
-        let mut decoder = FoundOnly(0);
-        let scan = analyse(&mut decoder, &grey, false);
+        let (mut scanner, firsts) = recording(vec![found], false);
+        let scan = analyse_with(&mut scanner, &grey);
         assert!(matches!(scan.target, Target::Found(_)), "{:?}", scan.target);
-        assert_eq!(decoder.0, 1);
+        assert_eq!(*firsts.lock().unwrap(), [128]);
 
         // Nothing found: one normal pass and one inverted, no more.
-        let mut decoder = Recording::default();
-        let scan = analyse(&mut decoder, &grey, true);
+        let (mut scanner, firsts) = recording(Vec::new(), true);
+        let scan = analyse_with(&mut scanner, &grey);
         assert_eq!(scan.target, Target::Missed);
-        assert_eq!(decoder.frames.len(), 2);
-        assert_eq!(decoder.frames[1].data[0], 127);
+        assert_eq!(*firsts.lock().unwrap(), [128, 127]);
+    }
+
+    /// A Terminal.app window of a QR code drawn with half blocks, two
+    /// modules per text row, as `flankr pair` draws it: libtextcode 0.1.0's
+    /// `tests/fixtures/termcapture/menlo-11-lh11-light-plain-pairing.png`,
+    /// copied as it is (Menlo 11 pt, line spacing 1.1, a light window, no
+    /// calibration border; a pairing URL of test text).
+    const TERMINAL_FIXTURE: &str = "tests/fixtures/menlo-11-lh11-light-plain-pairing.png";
+    const TERMINAL_PAYLOAD: &str = "flankr://pair.example.invalid:443/pair#flankr13jbnd9HZHdJ94w7DgrkgvN5gzkvdpFSwFEX373hzLXyoEkHQLoFKz1rERzH5VKUr77KeB2TdZ5ccoUReG2QbVvTGvbcEjfrcPNfDMzPm7diQrySSs9vd7AucG2wvQ";
+
+    fn read_png(path: &str) -> GreyFrame {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let file = std::fs::File::open(&path).unwrap();
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut data).unwrap();
+        assert_eq!(
+            (info.color_type, info.bit_depth),
+            (png::ColorType::Grayscale, png::BitDepth::Eight)
+        );
+        data.truncate(info.buffer_size());
+        GreyFrame {
+            width: info.width as usize,
+            height: info.height as usize,
+            stride: info.line_size,
+            data,
+        }
+    }
+
+    #[test]
+    fn a_code_drawn_in_a_terminal_reads_through_the_straightener() {
+        let grey = read_png(TERMINAL_FIXTURE);
+        for compatibility in [false, true] {
+            let scan = analyse(&grey, compatibility);
+            assert_eq!(scan.codes.len(), 1, "{compatibility}: {:?}", scan.target);
+            assert_eq!(scan.codes[0].bytes, TERMINAL_PAYLOAD.as_bytes());
+            assert_eq!(scan.codes[0].version, 9);
+            // Straightened, its grid from the code's timing patterns.
+            assert_eq!(scan.codes[0].pass, Pass::Timing, "{compatibility}");
+            assert!(matches!(scan.target, Target::Decoded(_)));
+            // Without the straightener, nothing reads it.
+            let mut without = Scanner::new(ScanOptions {
+                straighten: false,
+                ..options(compatibility)
+            });
+            assert!(analyse_with(&mut without, &grey).codes.is_empty());
+        }
     }
 
     #[test]
