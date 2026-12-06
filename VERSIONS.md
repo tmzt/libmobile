@@ -399,3 +399,21 @@ Plugins contributed by the app itself
   `GeneratedPlugins.activePlugins + GeneratedAppPlugins.plugins`.
   `libmobile.gradle` adds the app plugins' source root (the empty default,
   or the project's `LIBMOBILE_APP_PLUGINS_ROOT`).
+
+## 0.5.6 — 2026-12-05 (tag `v0.5.6`)
+
+The key store on libkeychain 0.1.1, the one copy of the key-store engine
+shared with libdevice and libhardline (libkeychain's
+`docs/design/20261205_01_LIBKEYCHAIN_EXTRACTION_PLAN.md`). The API is
+unchanged, with one addition; stored keys read unchanged (checked on a
+Galaxy S23: a key made by 0.5.5 loads with the same fingerprint).
+
+- `key_store`'s `SecretKey`, `SealToken`, `KeyStoreError`, the flags,
+  `MAX_NAME_LEN` and `MAX_ENVELOPE_LEN` are libkeychain's
+  (`libkeychain::engine`), re-exported with the same items; `generate`,
+  `public`, `with_key` and `delete` keep their `&Vault` signatures.
+- Added: `key_store::Vault` implements `libkeychain::engine::Backend`.
+- The dependency `libkeychain` 0.1.1 (git, tag `v0.1.1`, no features;
+  `test-vault` adds its `memory` feature). libdevice, libmobile and
+  libhardline must take the same libkeychain together; libmorph and
+  libmorph-build take libmobile 0.5.6 with libdevice 0.1.5.
