@@ -5,8 +5,8 @@
 //! * `Vault::memory()` (feature `test-vault`, for tests only): a map per
 //!   instance, with a simulated device lock.
 //!
-//! The engine (`key_store.rs`) is the same file in libdevice. The checks
-//! below name this crate, so they live here.
+//! The engine is libkeychain's, as is the memory vault's store
+//! (`MemoryBackend`). The checks below name this crate, so they live here.
 //!
 //! A `SealToken` cannot be made outside the crate:
 //!
@@ -39,17 +39,17 @@
 // A host build without `test-vault` has no vault at all.
 #![cfg_attr(not(any(target_os = "android", feature = "test-vault")), allow(unused))]
 
-#[cfg(feature = "test-vault")]
-use std::collections::HashMap;
+#[cfg(target_os = "android")]
 use std::sync::Arc;
-#[cfg(feature = "test-vault")]
-use std::sync::Mutex;
-#[cfg(feature = "test-vault")]
-use std::sync::atomic::{AtomicBool, Ordering};
 
+use libkeychain::engine::Backend;
+#[cfg(feature = "test-vault")]
+use libkeychain::memory::MemoryBackend;
 use zeroize::Zeroizing;
 
-use super::{FLAG_DEVICE_UNLOCK_REQUIRED, KeyStoreError};
+#[cfg(target_os = "android")]
+use super::FLAG_DEVICE_UNLOCK_REQUIRED;
+use super::KeyStoreError;
 
 /// A stored item: its flags and its sealed envelope.
 pub(super) type Stored = (u8, Zeroizing<Vec<u8>>);
@@ -76,15 +76,9 @@ impl std::fmt::Debug for Vault {
 enum Inner {
     #[cfg(target_os = "android")]
     Named(Arc<str>),
+    /// libkeychain's memory backend.
     #[cfg(feature = "test-vault")]
-    Memory(Arc<Memory>),
-}
-
-#[cfg(feature = "test-vault")]
-#[derive(Default)]
-struct Memory {
-    items: Mutex<HashMap<String, Stored>>,
-    locked: AtomicBool,
+    Memory(MemoryBackend),
 }
 
 impl Vault {
@@ -92,14 +86,14 @@ impl Vault {
     /// Keystore wrapping keys. Namespaces follow the key name rule.
     #[cfg(target_os = "android")]
     pub fn named(namespace: &str) -> Result<Vault, KeyStoreError> {
-        super::check_name(namespace)?;
+        libkeychain::vault::check_name(namespace).map_err(|_| KeyStoreError::InvalidName)?;
         Ok(Vault(Inner::Named(namespace.into())))
     }
 
     /// For tests: a map of its own, empty, gone when the last clone drops.
     #[cfg(feature = "test-vault")]
     pub fn memory() -> Vault {
-        Vault(Inner::Memory(Arc::default()))
+        Vault(Inner::Memory(MemoryBackend::new()))
     }
 
     /// For tests: while set, keys with `FLAG_DEVICE_UNLOCK_REQUIRED` give
@@ -108,64 +102,49 @@ impl Vault {
     pub fn set_device_locked(&self, locked: bool) {
         #[allow(irrefutable_let_patterns)]
         if let Inner::Memory(memory) = &self.0 {
-            memory.locked.store(locked, Ordering::Relaxed);
+            memory.set_device_locked(locked);
         }
     }
+}
 
+/// The engine's view of the vault: Android's Keystore-sealed key space, or
+/// libkeychain's memory backend.
+impl Backend for Vault {
     /// Flags this vault enforces.
-    pub(super) fn supported_flags(&self) -> u8 {
+    fn supported_flags(&self) -> u8 {
         match self.0 {
             #[cfg(target_os = "android")]
             Inner::Named(_) => FLAG_DEVICE_UNLOCK_REQUIRED,
             #[cfg(feature = "test-vault")]
-            Inner::Memory(_) => FLAG_DEVICE_UNLOCK_REQUIRED,
+            Inner::Memory(ref memory) => memory.supported_flags(),
         }
     }
 
     /// The stored flags and envelope, or `None`.
-    pub(super) fn get(&self, name: &str) -> Result<Option<Stored>, KeyStoreError> {
+    fn get(&self, name: &str) -> Result<Option<Stored>, KeyStoreError> {
         match self.0 {
             #[cfg(target_os = "android")]
             Inner::Named(ref namespace) => android::get(namespace, name),
             #[cfg(feature = "test-vault")]
-            Inner::Memory(ref memory) => {
-                let items = memory.items.lock().unwrap_or_else(|e| e.into_inner());
-                match items.get(name) {
-                    Some((flags, _))
-                        if flags & FLAG_DEVICE_UNLOCK_REQUIRED != 0
-                            && memory.locked.load(Ordering::Relaxed) =>
-                    {
-                        Err(KeyStoreError::DeviceLocked)
-                    }
-                    Some((flags, envelope)) => Ok(Some((*flags, envelope.clone()))),
-                    None => Ok(None),
-                }
-            }
+            Inner::Memory(ref memory) => memory.get(name),
         }
     }
 
-    pub(super) fn put(&self, name: &str, flags: u8, envelope: &[u8]) -> Result<(), KeyStoreError> {
+    fn put(&self, name: &str, flags: u8, envelope: &[u8]) -> Result<(), KeyStoreError> {
         match self.0 {
             #[cfg(target_os = "android")]
             Inner::Named(ref namespace) => android::put(namespace, name, flags, envelope),
             #[cfg(feature = "test-vault")]
-            Inner::Memory(ref memory) => {
-                let mut items = memory.items.lock().unwrap_or_else(|e| e.into_inner());
-                items.insert(name.to_owned(), (flags, Zeroizing::new(envelope.to_vec())));
-                Ok(())
-            }
+            Inner::Memory(ref memory) => memory.put(name, flags, envelope),
         }
     }
 
-    pub(super) fn delete(&self, name: &str) -> Result<bool, KeyStoreError> {
+    fn delete(&self, name: &str) -> Result<bool, KeyStoreError> {
         match self.0 {
             #[cfg(target_os = "android")]
             Inner::Named(ref namespace) => android::delete(namespace, name),
             #[cfg(feature = "test-vault")]
-            Inner::Memory(ref memory) => {
-                let mut items = memory.items.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(items.remove(name).is_some())
-            }
+            Inner::Memory(ref memory) => memory.delete(name),
         }
     }
 }
