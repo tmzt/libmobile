@@ -1452,3 +1452,36 @@ Small choices within that plan, no interface change:
   libkeychain with no features.
 - libkeychain is pinned by tag `v0.1.1`, as libdevice and libhardline
   pin it.
+
+## 2026-12-05 20:38 EST — Inverted QR codes in the camera scanner
+
+Plan: `docs/design/20261028_01_CAMERA_CAPTURE_AND_QR_PLAN.md` (In
+implementation, unchanged), a fix within its QR scanning. flankr's owner
+reported that `flankr pair`'s terminal QR does not scan on a dark-themed
+terminal: drawn in the terminal's foreground, it comes out light on dark,
+and rqrr 0.11 (quirc) finds only dark-on-light codes. flankr now draws it
+in colours of its own; this makes the scanner read such codes as well.
+
+- `analyse` (`src/camera/qr/scan.rs`) scans the frame as before (gap
+  repaired, then as it is). When that finds no grid at all, it scans the
+  inverted frame (255 − each value) the same way. A code found but not
+  decoded is not inverted, so the "found but not decoded" target is
+  unchanged, and a frame with a code costs nothing more; a frame with none
+  costs at most twice the scans.
+- The 2 × 2 retry halves the frame the code was found in, inverted or not.
+  The luma statistics stay those of the frame as delivered.
+- Host tests: an inverted rendered code reads on the second pass with the
+  same geometry and luma; a normal one reads on the first pass with no
+  inverted scan; a found-but-unread code is not inverted; a blank frame is
+  scanned twice, no more.
+- 0.5.7, a patch. It reaches flankr's app only when the app takes a
+  libmorph that uses it; libmorph 0.9.2 still has libmobile 0.5.2.
+
+Checked: `cargo fmt --all -- --check`; `cargo clippy --workspace
+--all-targets`, with and without `--all-features`, and `-p libmobile
+--all-targets --features camera-qr` on the host: no warnings;
+`cargo clippy` and `cargo build` for `aarch64-linux-android` with `-p
+libmobile --features camera-qr` (and `--all-targets`): the one warning,
+`normalized` never used, is the pre-existing one. `cargo test
+--workspace` (190 lib tests) and `cargo test -p libmobile
+--all-features` (283) pass.
