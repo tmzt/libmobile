@@ -1509,3 +1509,61 @@ Backspace and Delete as before.
 Checked: `cargo fmt --all -- --check`; `cargo clippy --workspace
 --all-targets` on the host, and `-p libmobile --all-targets` for
 `aarch64-linux-android`: no warnings; `cargo test --workspace` passes.
+
+## 2026-12-06 18:02 EST — The QR reader on libtextcode 0.1.0; 0.5.9
+
+Plan: libtextcode's `docs/design/20261205_01_QR_READER_EXTRACTION_PLAN.md`
+(In implementation), decision 9 and step 8, which moves libmobile's QR
+reader into libtextcode and puts libmobile on it. libmobile's own camera
+plan, `docs/design/20261028_01_CAMERA_CAPTURE_AND_QR_PLAN.md` (In
+implementation, frozen, unchanged), covers the scanner; this records the
+move against it, as decision 9 says.
+
+- `src/camera/qr/scan.rs` is an adapter over libtextcode 0.1.0 (git, tag
+  `v0.1.0`, default features only, no `draw`), behind `camera-qr`, which
+  now turns on `dep:libtextcode` in place of `dep:rqrr`. The code that
+  moved is gone from libmobile: the rqrr decoder, the gap repair and its
+  constants, the inverted and halved frames, `Detection`, the decoder
+  trait, `Measure`, `Read` and the pass order of `analyse`.
+- What stays (decision 3): `GreyFrame`, now the Y plane's rows with its
+  row stride, copied once to cross to the QR thread (in place of packing
+  each row) and read there as a `libtextcode::Luma` with no further copy;
+  a plane short of its rows is packed as before. `Scan`, with the
+  controller's own `Target` (libtextcode's is `#[non_exhaustive]`), the
+  codes as libtextcode's `Code`, and `Luma`, the screen test's statistics
+  through `LumaStats::of(frame, area, QR_SAT_LEVEL)` with `overexposed`.
+  `turn_point`, `FracBox`, `CENTRE` and everything in `control.rs`, `Dedup`
+  and the QR thread are unchanged.
+- `options(terminal_qr_compatibility)`: `GapRepair::Terminal` when it is
+  on, `GapRepair::Standard` when off; the inverted pass on; the 2 × 2
+  retry from `QR_RETRY_MODULE_PX` (8.0, libtextcode's default too); and
+  the straightener on in every mode. A code read is logged with the pass
+  that read it, never its payload.
+- Tests: the scan tests run through the adapter. Those that recorded the
+  frames rqrr was given now check the pass a code was read on
+  (`Pass::Plain`, `Inverted`, `GapRepaired`, `Halved`) or record frames
+  through a `libtextcode::Decoder`. The tests of the gap repair's bounds
+  and of halving moved with that code to libtextcode. Added: a Y plane
+  with row padding reads as its packed rows; a frame libtextcode refuses
+  is `Missed`; and a code drawn in a terminal, libtextcode 0.1.0's
+  `tests/fixtures/termcapture/menlo-11-lh11-light-plain-pairing.png`
+  copied to `tests/fixtures/`, reads through the straightener
+  (`Pass::Timing`) in both modes and not without it. That test is also
+  libtextcode step 7's "a crate outside the repository depends on it by
+  tag and reads a fixture". `png` 0.18 is a dev-dependency to read it.
+- Departures, small: the version is 0.5.9, not the 0.5.8 that the
+  21:53 EST amendment of libtextcode's plan gave, because 0.5.8 went to
+  the pointer icon and the hardware keyboard fix first; it is a patch, as
+  decided. And the camera plan's section 9 private decoder trait
+  (`fn scan(&mut self, grey: &GreyFrame)`) is now libtextcode's public
+  `Decoder::detect(&mut self, frame: &Luma)`, still with rqrr 0.11 behind
+  it, still the seam for another decoder.
+
+Checked: `cargo fmt --all -- --check`; `cargo clippy -p libmobile
+--all-targets`, with `--features camera-qr` and with `--all-features`, on
+the host and for `aarch64-linux-android`: no warnings (the old `normalized`
+warning went with the code); `cargo build -p libmobile --features
+camera-qr --target aarch64-linux-android`; `cargo test -p libmobile
+--all-features` (284 lib tests) passes. The public API is unchanged: the
+rustdoc JSON of the crate with all features, before and after, on the host
+and for Android, lists the same public items with the same signatures.
