@@ -1426,3 +1426,29 @@ libmorph and libmorph-build build and pass their checks against 0.5.5
 through a `--config` patch to this checkout; their pin waits for 0.5.5
 to be on GitHub (step 5). Open: the `ResumeLogPlugin` log lines on a
 device.
+
+## 2026-12-05 19:44 EST — The key store on libkeychain
+
+Plan: libkeychain's extraction plan (`github.com/flankrapp/libkeychain`,
+`docs/design/20261205_01_LIBKEYCHAIN_EXTRACTION_PLAN.md`, step 7 and
+decision 6), approved by the owner. The key-store engine moves to
+libkeychain 0.1.1 (tag `v0.1.1`), the one copy shared with libdevice and
+libhardline; Android's Keystore implementation stays here. libmobile
+keeps its API: `key_store` re-exports the engine and keeps its `&Vault`
+functions, and the Android `Vault` implements libkeychain's `Backend`.
+Stored keys read unchanged. `ENGINE_SOURCE` is libkeychain's, the same
+constant as libdevice 0.1.5's, so libmorph's engine check passes when
+it takes both.
+
+Small choices within that plan, no interface change:
+
+- The engine tests build and read envelopes with two private test
+  helpers, since the engine's own are private to libkeychain; the test
+  bodies are unchanged.
+- `Vault`'s `supported_flags`, `get`, `put` and `delete` are now public,
+  as libkeychain's `Backend` trait.
+- `test-vault` turns on libkeychain's `memory` feature, so the test-only
+  memory vault is libkeychain's `MemoryBackend`; normal builds take
+  libkeychain with no features.
+- libkeychain is pinned by tag `v0.1.1`, as libdevice and libhardline
+  pin it.
