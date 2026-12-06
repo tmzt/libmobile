@@ -425,3 +425,20 @@ dark ground, which ISO/IEC 18004 allows: when a frame shows no code at
 all, the inverted frame is scanned too. A code found but not read is
 reported as before, and frames with a code take no extra pass. The API is
 unchanged.
+
+## 0.5.8 — 2026-12-06 (tag `v0.5.8`)
+
+A hardware keyboard and a mouse on Android, for libmorph's large screens
+plan (libmorph `docs/design/20261206_01_LARGE_SCREENS_AND_WINDOWS_PLAN.md`,
+decisions 2 and 3). Additive, and one fix.
+
+- Added: `android::pointer`, with `set_pointer_icon(app, PointerIcon)`
+  and `PointerIcon` (`#[non_exhaustive]`: `Arrow`, `Hand`, `Text`,
+  `ResizeHorizontal`, `ResizeVertical`, with `code()`, the
+  `PointerIcon.TYPE_*` value). It sets the pointer's shape over the
+  activity, on the UI thread (`bridge/PointerIconPlugin.kt`).
+- Fixed: the text input's hidden field is focusable only while text
+  input is active. Before this, a hardware keyboard's first key gave it
+  focus, and the keys typed after that went into the field as text
+  input instead of reaching the app as key events (seen on a Galaxy
+  Tab S9+).

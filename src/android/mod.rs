@@ -54,6 +54,7 @@ mod notification;
 pub mod notify;
 mod permission;
 mod permission_gate;
+pub mod pointer;
 pub mod secure_store;
 #[cfg(feature = "foreground-service")]
 pub mod service;

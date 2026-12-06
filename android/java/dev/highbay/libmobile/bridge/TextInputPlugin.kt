@@ -41,6 +41,11 @@ object TextInputPlugin : MobileActivityPlugin {
             inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             alpha = 0f
+            // Focusable only while active (setActive): otherwise a hardware
+            // keyboard's first key would move focus here, and its typing
+            // would land in this field instead of reaching the app as keys.
+            isFocusable = false
+            isFocusableInTouchMode = false
             // The action key (performEditorAction: event null), or Enter on a
             // single line from a soft or hardware keyboard (IME_NULL with the
             // key's down and up). Handled, so the keyboard stays up; reported
@@ -103,11 +108,15 @@ object TextInputPlugin : MobileActivityPlugin {
                 field.setSelection(value.length)
                 syncing = false
                 if (changed && field.hasFocus()) input.restartInput(field)
+                field.isFocusable = true
+                field.isFocusableInTouchMode = true
                 field.requestFocus()
                 input.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
             } else {
                 input.hideSoftInputFromWindow(field.windowToken, 0)
                 field.clearFocus()
+                field.isFocusable = false
+                field.isFocusableInTouchMode = false
             }
         }
     }
