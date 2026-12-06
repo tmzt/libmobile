@@ -122,6 +122,17 @@ impl GreyFrame {
         (repaired != *self).then_some(repaired)
     }
 
+    /// The frame with its reflectance reversed (255 − each value): a light
+    /// code on a dark ground, which ISO/IEC 18004 allows and rqrr does not
+    /// look for, becomes dark on light.
+    fn inverted(&self) -> GreyFrame {
+        GreyFrame {
+            width: self.width,
+            height: self.height,
+            data: self.data.iter().map(|v| 255 - v).collect(),
+        }
+    }
+
     /// The frame box-filtered 2 × 2 (half the size, each pixel the mean of
     /// four): a screen's pixel grid at the code's scale averages out.
     pub(crate) fn halved(&self) -> GreyFrame {
@@ -360,33 +371,54 @@ pub(crate) struct Scan {
     pub luma: Option<Luma>,
 }
 
+fn decoded(found: &[Detection]) -> bool {
+    found.iter().any(|d| matches!(d, Detection::Decoded { .. }))
+}
+
+/// Scan `frame`, first gap-repaired when the repair changes it, then as it
+/// is when that does not decode.
+fn scan_repaired(
+    decoder: &mut dyn Decoder,
+    frame: &GreyFrame,
+    terminal_qr_compatibility: bool,
+) -> Vec<Detection> {
+    if let Some(normalized) = frame.normalized_with(terminal_qr_compatibility) {
+        let found = decoder.scan(&normalized);
+        if decoded(&found) {
+            return found;
+        }
+    }
+    decoder.scan(frame)
+}
+
 /// Scan `grey` with `decoder`. When `terminal_qr_compatibility` is enabled,
 /// the analyzer also tries the wider terminal line-spacing repair; when it
-/// does not decode, the original frame remains the fallback. When a code is
-/// found with modules of at least `QR_RETRY_MODULE_PX` but nothing decodes,
-/// the selected frame is scanned again box-filtered 2 × 2, once.
+/// does not decode, the original frame remains the fallback. When that finds
+/// no code at all, the inverted frame is scanned the same way, so a light
+/// code on a dark ground (a QR drawn in a dark terminal's foreground) reads;
+/// a code found but not decoded is never inverted. When a code is found with
+/// modules of at least `QR_RETRY_MODULE_PX` but nothing decodes, the frame
+/// it was found in (inverted or not) is scanned again box-filtered 2 × 2,
+/// once. The luma statistics are always of `grey` itself.
 pub(crate) fn analyse(
     decoder: &mut dyn Decoder,
     grey: &GreyFrame,
     terminal_qr_compatibility: bool,
 ) -> Scan {
     let measure = |d: &Detection| Measure::of(&d.corners(), d.modules(), grey.width, grey.height);
-    let decoded = |v: &[Detection]| v.iter().any(|d| matches!(d, Detection::Decoded { .. }));
-    let mut found;
-    if let Some(normalized) = grey.normalized_with(terminal_qr_compatibility) {
-        found = decoder.scan(&normalized);
-        if !decoded(&found) {
-            found = decoder.scan(grey);
-        }
-    } else {
-        found = decoder.scan(grey);
+    let mut found = scan_repaired(decoder, grey, terminal_qr_compatibility);
+    let mut inverted = None;
+    if found.is_empty() {
+        let frame = grey.inverted();
+        found = scan_repaired(decoder, &frame, terminal_qr_compatibility);
+        inverted = Some(frame);
     }
     if !decoded(&found)
         && found
             .iter()
             .any(|d| measure(d).module_px >= QR_RETRY_MODULE_PX)
     {
-        let half = grey.halved();
+        let half = inverted.as_ref().unwrap_or(grey).halved();
         let retry: Vec<Detection> = decoder
             .scan(&half)
             .into_iter()
@@ -713,6 +745,84 @@ pub(crate) mod tests {
             (repaired_scan.width, repaired_scan.height),
             (damaged.width, damaged.height)
         );
+    }
+
+    /// Rqrr, recording each frame it is given.
+    #[derive(Default)]
+    struct Recording {
+        frames: Vec<GreyFrame>,
+    }
+
+    impl Decoder for Recording {
+        fn scan(&mut self, grey: &GreyFrame) -> Vec<Detection> {
+            self.frames.push(grey.clone());
+            Rqrr.scan(grey)
+        }
+    }
+
+    #[test]
+    fn an_inverted_code_reads_on_a_second_pass() {
+        let payload = "flankr://m4.tail1a2b3c.ts.net:7347/pair#flankr1abcdef";
+        let module = 4;
+        let side = (modules_of(payload) + 8) * module;
+        let normal = render(payload, module, (side + 40, side + 40), (20, 20));
+        let inverted = normal.inverted();
+        assert_eq!(inverted.inverted(), normal);
+        // rqrr alone does not find a light code on a dark ground.
+        assert!(Rqrr.scan(&inverted).is_empty());
+
+        for compatibility in [false, true] {
+            // The normal code reads on the first pass; nothing is inverted.
+            let mut decoder = Recording::default();
+            let scan = analyse(&mut decoder, &normal, compatibility);
+            assert_eq!(scan.codes.len(), 1);
+            assert_eq!(scan.codes[0].bytes, payload.as_bytes());
+            assert_eq!(decoder.frames, std::slice::from_ref(&normal));
+
+            // The inverted one reads on the second, with the same geometry.
+            let mut decoder = Recording::default();
+            let scan = analyse(&mut decoder, &inverted, compatibility);
+            assert_eq!(scan.codes.len(), 1, "{:?}", scan.target);
+            assert_eq!(scan.codes[0].bytes, payload.as_bytes());
+            assert_eq!(decoder.frames, [inverted.clone(), normal.clone()]);
+            let Target::Decoded(m) = scan.target else {
+                panic!("{:?}", scan.target);
+            };
+            assert!((m.module_px - module as f32).abs() < 0.6, "{}", m.module_px);
+            // The luma is the frame's own, not the inverted frame's.
+            assert_eq!(scan.luma, Luma::of(&inverted, m.bbox));
+        }
+    }
+
+    #[test]
+    fn a_found_code_is_not_inverted_and_a_blank_frame_is_once() {
+        /// Finds a code it cannot read, small enough for no 2 × 2 retry.
+        struct FoundOnly(usize);
+        impl Decoder for FoundOnly {
+            fn scan(&mut self, _: &GreyFrame) -> Vec<Detection> {
+                self.0 += 1;
+                vec![Detection::Found {
+                    corners: [(10.0, 10.0), (35.0, 10.0), (35.0, 35.0), (10.0, 35.0)],
+                    modules: 25,
+                }]
+            }
+        }
+        let grey = GreyFrame {
+            width: 64,
+            height: 48,
+            data: vec![128; 64 * 48],
+        };
+        let mut decoder = FoundOnly(0);
+        let scan = analyse(&mut decoder, &grey, false);
+        assert!(matches!(scan.target, Target::Found(_)), "{:?}", scan.target);
+        assert_eq!(decoder.0, 1);
+
+        // Nothing found: one normal pass and one inverted, no more.
+        let mut decoder = Recording::default();
+        let scan = analyse(&mut decoder, &grey, true);
+        assert_eq!(scan.target, Target::Missed);
+        assert_eq!(decoder.frames.len(), 2);
+        assert_eq!(decoder.frames[1].data[0], 127);
     }
 
     #[test]

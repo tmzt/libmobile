@@ -417,3 +417,11 @@ Galaxy S23: a key made by 0.5.5 loads with the same fingerprint).
   `test-vault` adds its `memory` feature). libdevice, libmobile and
   libhardline must take the same libkeychain together; libmorph and
   libmorph-build take libmobile 0.5.6 with libdevice 0.1.5.
+
+## 0.5.7 — 2026-12-05 (tag `v0.5.7`)
+
+The camera QR scanner reads reflectance-reversed codes, a light code on a
+dark ground, which ISO/IEC 18004 allows: when a frame shows no code at
+all, the inverted frame is scanned too. A code found but not read is
+reported as before, and frames with a code take no extra pass. The API is
+unchanged.
