@@ -1509,3 +1509,7 @@ Backspace and Delete as before.
 Checked: `cargo fmt --all -- --check`; `cargo clippy --workspace
 --all-targets` on the host, and `-p libmobile --all-targets` for
 `aarch64-linux-android`: no warnings; `cargo test --workspace` passes.
+
+## 2026-12-07 23:29 EST — Releasing the microphone (plan 20261207_01_CAPTURE_RELEASE_PLAN)
+
+New planned work: `CaptureStream::release` and `is_open`, so an app can give the microphone back and open it again with the same callback and format; for libmorph's capture pause plan, asked for by the owner.
