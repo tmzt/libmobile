@@ -476,3 +476,15 @@ published. The API changes are the ones listed there, and the code is
 unchanged:
 
 - Added: `android::CaptureStream::release()` and `is_open()`.
+
+## 0.5.11 — 2026-12-07 (tag `v0.5.11`)
+
+The two lines released together: 0.5.9, the QR reader on libtextcode
+0.1.0 from the `textcode` branch, merged into `main`, and 0.5.10, the
+capture release. The `v0.5.10` tag is on the capture release before that
+merge, so it lacks the QR reader. This release has both. No public API
+changes beyond those two:
+
+- Added (0.5.10): `android::CaptureStream::release()` and `is_open()`.
+- Changed (0.5.9): the camera QR reader runs on libtextcode 0.1.0, with
+  the public API unchanged.
