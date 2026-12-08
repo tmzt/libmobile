@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::worker::{Msg, post_if_running};
 use crate::camera::SessionId;
 use crate::camera::qr::control::Controller;
-use crate::camera::qr::scan::{GreyFrame, Rqrr, analyse};
+use crate::camera::qr::scan::{GreyFrame, analyse};
 use crate::camera::qr::{Dedup, QR_ANALYSIS_HZ, QR_DECODE_BUDGET_MS, QrOptions};
 
 /// One frame to decode, tagged with the session and the streams it came
@@ -45,7 +45,6 @@ const TIMING_WINDOW: usize = 64;
 
 fn run() {
     log::info!("libmobile: QR thread start");
-    let mut decoder = Rqrr;
     let mut times: Vec<Duration> = Vec::with_capacity(TIMING_WINDOW);
     loop {
         let job = {
@@ -58,7 +57,7 @@ fn run() {
             }
         };
         let started = Instant::now();
-        let scan = analyse(&mut decoder, &job.grey, job.terminal_qr_compatibility);
+        let scan = analyse(&job.grey, job.terminal_qr_compatibility);
         times.push(started.elapsed());
         if times.len() == TIMING_WINDOW {
             times.sort();

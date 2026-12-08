@@ -443,6 +443,17 @@ decisions 2 and 3). Additive, and one fix.
   input instead of reaching the app as key events (seen on a Galaxy
   Tab S9+).
 
+## 0.5.9 — 2026-12-06 (tag `v0.5.9`)
+
+The camera QR scanner's reader is libtextcode 0.1.0's (git, tag
+`v0.1.0`, default features, under `camera-qr`), the same reader moved out
+of libmobile, with a straightener added: a QR code drawn with half blocks
+in a terminal, such as `flankr pair`'s, now reads, with
+`terminal_qr_compatibility` on or off. The public API is unchanged.
+
+- The dependency `rqrr` 0.11 is no longer direct: libtextcode brings the
+  same rqrr 0.11.
+
 ## 0.5.9 — 2026-12-07 (tag `v0.5.9`)
 
 Releasing the microphone, for libmorph's capture pause plan

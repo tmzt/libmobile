@@ -571,7 +571,7 @@ mod tests {
 
     #[test]
     fn a_rendered_two_px_code_that_does_not_read_zooms_in() {
-        use crate::camera::qr::scan::{Rqrr, analyse, tests};
+        use crate::camera::qr::scan::{analyse, tests};
         let payload = "https://example.com/pair?k=0123456789";
         let n = tests::modules_of(payload);
         let module = 2;
@@ -586,7 +586,7 @@ mod tests {
                 grey.data[y * 1280 + x] = if (x / 2 + y / 3) % 2 == 0 { 0 } else { 255 };
             }
         }
-        let scan = analyse(&mut Rqrr, &grey, false);
+        let scan = analyse(&grey, false);
         let Target::Found(m) = scan.target else {
             panic!("{:?}", scan.target);
         };

@@ -944,11 +944,15 @@ impl Worker {
             qr::submit(qr::Job {
                 session: s.id,
                 epoch: streams.epoch,
-                grey: GreyFrame {
-                    width: planes.width,
-                    height: planes.height,
-                    data: convert::pack_gray(&planes),
-                },
+                // The Y plane's rows with its stride, read in place by the
+                // scanner; packed only when the plane is short of its rows.
+                grey: GreyFrame::from_plane(planes.width, planes.height, planes.y_row, planes.y)
+                    .unwrap_or_else(|| GreyFrame {
+                        width: planes.width,
+                        height: planes.height,
+                        stride: planes.width,
+                        data: convert::pack_gray(&planes),
+                    }),
                 terminal_qr_compatibility: q.options.terminal_qr_compatibility,
             });
         }
@@ -1590,10 +1594,11 @@ impl Worker {
             }
             // Never the payload itself: it may be a pairing secret.
             log::info!(
-                "libmobile: QR code on session {} ({} bytes, version {})",
+                "libmobile: QR code on session {} ({} bytes, version {}, {:?} pass)",
                 session.id(),
                 bytes.len(),
-                read.version
+                read.version,
+                read.pass
             );
             emit(CameraEvent::Qr {
                 session,
