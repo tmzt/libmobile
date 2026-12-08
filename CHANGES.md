@@ -1513,3 +1513,12 @@ Checked: `cargo fmt --all -- --check`; `cargo clippy --workspace
 ## 2026-12-07 23:29 EST — Releasing the microphone (plan 20261207_01_CAPTURE_RELEASE_PLAN)
 
 New planned work: `CaptureStream::release` and `is_open`, so an app can give the microphone back and open it again with the same callback and format; for libmorph's capture pause plan, asked for by the owner.
+
+## 2026-12-07 23:38 EST — The capture release renumbered to 0.5.10 (plan 20261207_01_CAPTURE_RELEASE_PLAN)
+
+The capture release was committed on `main` as 0.5.9 (`1dc732e`), but
+0.5.9 and its tag `v0.5.9` already belong to the QR reader on libtextcode
+0.1.0, on the unmerged `textcode` branch (`5b01937`). Following the
+owner's decision, the capture release is renumbered 0.5.10 and tagged
+`v0.5.10` in its own commit. The `textcode` branch keeps 0.5.9. libmorph's
+capture pause plan takes 0.5.10 where it says 0.5.9.
