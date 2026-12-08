@@ -82,3 +82,11 @@ libmobile 0.5.8 to **0.5.9**: two methods added, strictly additive
      timestamps and the indicator comes back.
 
    Both are recorded in `out/audio/<YYYYMMDD_NN_capture_release>/`.
+
+## Amendment — 2026-12-07 23:32 EST: approved
+
+The owner approved this plan on 2026-12-07 ("yes, approve both and start
+libmobile's step", answering "Approve the capture release and capture
+pause plans?"). Nothing in the body changes. The status stays `Draft`
+until the commit that implements its first step sets
+`In implementation`.
