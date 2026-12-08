@@ -10,6 +10,10 @@
 //! * Once recording, a tap cycles the input preset (`set_preset`), logging
 //!   the one asked for and the one granted. The stream stops on `Pause` and
 //!   starts again on `Resume`.
+//! * A two-finger tap releases the microphone (`release`), and, once
+//!   released, opens it again with the current preset (`set_preset`) and
+//!   starts it, logging `audiocapture: released` and
+//!   `audiocapture: reopened`. Released, `Resume` leaves it closed.
 //!
 //! The device, pipeline and shader are the `wgpu` example's own files,
 //! included with `#[path]`.
@@ -98,6 +102,8 @@ mod app {
         last_tick: Instant,
         /// A finger is on the screen.
         down: bool,
+        /// A second finger came down in this gesture.
+        two_fingers: bool,
         capture: Option<CaptureStream>,
         /// The last block's RMS, as `f32` bits, written on AAudio's thread.
         rms: Arc<AtomicU32>,
@@ -152,6 +158,30 @@ mod app {
             }
         }
 
+        /// Releases the microphone, or opens it again when released.
+        fn toggle_release(&mut self) {
+            let Some(stream) = &self.capture else {
+                return;
+            };
+            if stream.is_open() {
+                stream.release();
+                log::info!("audiocapture: released");
+                return;
+            }
+            let asked = PRESETS[self.preset];
+            match stream.set_preset(asked) {
+                Ok(granted) => {
+                    log::info!("audiocapture: reopened, asked {asked:?}, got {granted:?}");
+                    if self.resumed
+                        && let Err(error) = stream.start()
+                    {
+                        log::error!("audiocapture: start: {error}");
+                    }
+                }
+                Err(error) => log::error!("audiocapture: reopen {asked:?}: {error}"),
+            }
+        }
+
         fn next_preset(&mut self) {
             let Some(stream) = &self.capture else {
                 return;
@@ -182,6 +212,7 @@ mod app {
                 MobileEvent::Resume => {
                     self.resumed = true;
                     if let Some(stream) = &self.capture
+                        && stream.is_open()
                         && let Err(error) = stream.start()
                     {
                         log::error!("audiocapture: start: {error}");
@@ -226,17 +257,33 @@ mod app {
                 MotionAction::Down => {
                     self.uniforms.touch = [pointer.x(), pointer.y()];
                     self.down = true;
-                    if self.capture.is_some() {
-                        self.next_preset();
-                    } else {
+                    self.two_fingers = false;
+                    if self.capture.is_none() {
                         self.ensure_capture(app);
                     }
                 }
-                MotionAction::Move | MotionAction::PointerDown => {
+                // A second finger: the two-finger tap, at once.
+                MotionAction::PointerDown => {
+                    self.uniforms.touch = [pointer.x(), pointer.y()];
+                    if !self.two_fingers {
+                        self.two_fingers = true;
+                        self.toggle_release();
+                    }
+                }
+                MotionAction::Move => {
                     self.uniforms.touch = [pointer.x(), pointer.y()];
                     self.down = true;
                 }
-                MotionAction::Up | MotionAction::Cancel => self.down = false,
+                // A one-finger tap cycles the preset as it ends.
+                MotionAction::Up => {
+                    self.down = false;
+                    if !self.two_fingers
+                        && self.capture.as_ref().is_some_and(CaptureStream::is_open)
+                    {
+                        self.next_preset();
+                    }
+                }
+                MotionAction::Cancel => self.down = false,
                 _ => {}
             }
             InputStatus::Handled
@@ -284,6 +331,7 @@ mod app {
                 start: Instant::now(),
                 last_tick: Instant::now(),
                 down: false,
+                two_fingers: false,
                 capture: None,
                 rms: Arc::default(),
                 request: None,
