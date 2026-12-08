@@ -453,3 +453,15 @@ Releasing the microphone, for libmorph's capture pause plan
   It keeps the callback, its clock, the format and the preset, and
   `set_preset` opens the stream again, stopped.
 - Added: `android::CaptureStream::is_open()`.
+
+## 0.5.10 — 2026-12-07 (tag `v0.5.10`)
+
+The capture release (`docs/design/20261207_01_CAPTURE_RELEASE_PLAN.md`),
+under its released number. The `0.5.9` entry just above, from the same
+day, has the wrong number: 0.5.9 was already taken by the QR reader on
+libtextcode 0.1.0, committed and tagged `v0.5.9` on the unmerged
+`textcode` branch. That release was never tagged on `main` and never
+published. The API changes are the ones listed there, and the code is
+unchanged:
+
+- Added: `android::CaptureStream::release()` and `is_open()`.
