@@ -109,13 +109,38 @@ impl CaptureStream {
     }
 
     /// AAudio input streams have no pause: this stops, and
-    /// [`start`](Self::start) resumes.
+    /// [`start`](Self::start) resumes. The stream stays open, holding the
+    /// input device; [`release`](Self::release) lets go of it.
     pub fn stop(&self) -> Result<(), CaptureError> {
         self.started.set(false);
         match &*self.stream.borrow() {
             Some(stream) => stream.request_stop().map_err(error),
             None => Ok(()),
         }
+    }
+
+    /// Stop and close the stream, so Android no longer counts the app as
+    /// recording and the microphone indicator goes out. The callback, its
+    /// clock, the format and the preset are kept:
+    /// [`set_preset`](Self::set_preset) opens the stream again, stopped,
+    /// and [`start`](Self::start) starts it. Nothing happens on a stream
+    /// already closed.
+    pub fn release(&self) {
+        self.started.set(false);
+        if let Some(stream) = self.stream.borrow_mut().take() {
+            if let Err(e) = stream.request_stop() {
+                log::debug!("libmobile: capture: release: stop: {e:?}");
+            }
+            // Closing waits for the callback, freeing the state.
+            drop(stream);
+            log::info!("libmobile: capture: released");
+        }
+    }
+
+    /// Whether an AAudio stream is held: `false` after
+    /// [`release`](Self::release), and after a `set_preset` that failed.
+    pub fn is_open(&self) -> bool {
+        self.stream.borrow().is_some()
     }
 }
 

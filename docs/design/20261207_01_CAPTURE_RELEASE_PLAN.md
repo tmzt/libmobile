@@ -1,7 +1,7 @@
 ---
 title: Releasing the microphone, a capture stream closed until it is reopened
 date: 2026-12-07
-status: Draft
+status: In implementation
 covers:
   - "`android::CaptureStream::release()` (feature `cpal`): stop and close the AAudio input stream, so Android no longer counts the app as recording, keeping the callback, its clock and the format"
   - "`android::CaptureStream::is_open()`"
@@ -90,3 +90,17 @@ libmobile's step", answering "Approve the capture release and capture
 pause plans?"). Nothing in the body changes. The status stays `Draft`
 until the commit that implements its first step sets
 `In implementation`.
+
+## Amendment — 2026-12-07 23:38 EST: implementation started
+
+Step 1 is implemented in the commit that adds this amendment, which also
+releases 0.5.9. From here the document is immutable; it changes only on
+the owner's explicit instruction.
+
+Step 1's check on the S23 is in `out/audio/20261207_01_capture_release/`.
+Each release ended Android's recording of the example (`rec stop`), and
+the RecordActivityMonitor no longer listed it. Each reopen started a new
+recording session. The owner made the two-finger taps by hand, because
+the S23 refuses `sendevent` from adb. Two things weren't checked here:
+the indicator (only the owner could see it), and the frames' timestamps
+after a reopen (the example doesn't log them).

@@ -442,3 +442,14 @@ decisions 2 and 3). Additive, and one fix.
   focus, and the keys typed after that went into the field as text
   input instead of reaching the app as key events (seen on a Galaxy
   Tab S9+).
+
+## 0.5.9 — 2026-12-07 (tag `v0.5.9`)
+
+Releasing the microphone, for libmorph's capture pause plan
+(`docs/design/20261207_01_CAPTURE_RELEASE_PLAN.md`). Additive.
+
+- Added: `android::CaptureStream::release()`, which stops and closes the
+  AAudio input stream, so Android no longer counts the app as recording.
+  It keeps the callback, its clock, the format and the preset, and
+  `set_preset` opens the stream again, stopped.
+- Added: `android::CaptureStream::is_open()`.
