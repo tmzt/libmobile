@@ -338,3 +338,9 @@ And after step 5 (release 0.5.12):
   when:** every plugin folder has its file, `codegen::PLUGINS` no longer
   lists their contributions, and the before-and-after test passes for
   every feature set.
+
+## Amendment — 2026-12-12 14:36 EST: one backslash
+
+Corrects amendment A's coordinate rule, which reads "no `/`, `\\\\` or
+whitespace": the character meant is a single backslash (`\\`), as in a
+Windows path.
