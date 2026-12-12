@@ -1,0 +1,237 @@
+---
+title: Plugin files, an app plugin described by its own TOML and registered by its root
+date: 2026-12-12
+status: Draft
+covers:
+  - "The plugin file: one TOML schema naming an app plugin's objects and contributions in groups, with a `main` group"
+  - "Where it is found: `libmobile-plugin.toml` at a source root, `META-INF/dev.highbay.libmobile/plugin.toml` inside an AAR or JAR (or an unpacked one), and a companion `<name>.libmobile.toml` beside an AAR or JAR"
+  - "`gradle::Project::plugin_root(path, group)`: one registration call that searches those locations and takes the named group, or `main`"
+  - "Local AAR and JAR files as dependencies of the generated app module"
+  - "Feature `plugin-files` and the `toml` and `zip` dependencies it adds"
+sources:
+  - "The owner, 2026-12-12, in Felt's session, after adsim (an AdMob interstitial workalike registered with `AppPlugin`) needed three constants in the app's build.rs: \"could we add a well-known path with a toml naming the plugin components as a group (or the main group)? then it would just need the root directory, it could even be adapted to an aar or as a companion file for a compiled aar\""
+  - "The owner, 2026-12-12: \"is there a proper manifest like name/location that's valid inside an aar or jar?\" (answered: `META-INF/`, with a namespaced folder as R8's `META-INF/com.android.tools/` and AGP's `META-INF/com/android/build/gradle/aar-metadata.properties` in an AAR's root), then \"yes, draft the libmobile plan\" and \"registering a plugin should search the supported locations and match the group name (if given)\""
+  - "libmobile 0.5.11: `gradle::AppPlugin` and `Project::plugin` (docs/design/20261120_01_APP_PLUGINS_PLAN.md), `AppPlugin::dependency` (Maven coordinates only), the checks of its section 3.6"
+  - "adsim 0.1.0 (`~/src/adsim`): `adsim::build::{PLUGIN_CLASS, ACTIVITY_XML, sources}`, the first plugin shipped as a crate other than the app"
+related:
+  - "docs/design/20261120_01_APP_PLUGINS_PLAN.md (extends it; its API and checks are unchanged)"
+  - "libmorph-build (re-exports `libmobile::gradle`; takes the feature in a patch release)"
+  - "adsim docs/design/20261212_01_INTERSTITIAL_WORKALIKE_PLAN.md (the first plugin to ship a plugin file)"
+depends_on: []
+living_sections: []
+---
+
+# Plugin files
+
+## 1. What it is
+
+An app plugin that ships in a crate of its own (adsim, for example) is
+registered today by spelling out its parts in the app's build.rs:
+
+```rust
+.plugin(
+    AppPlugin::new(adsim::build::PLUGIN_CLASS)
+        .sources(adsim::build::sources())
+        .application(adsim::build::ACTIVITY_XML),
+)
+```
+
+With this plan the plugin describes itself in a TOML file at a known
+place, and the app names only where the plugin is:
+
+```rust
+.plugin_root(adsim::build::root(), None)            // group "main"
+.plugin_root(adsim::build::root(), Some("debug"))   // another group
+```
+
+The same file, at a known place inside an AAR or JAR or beside it,
+describes a compiled plugin, so `plugin_root` also takes an `.aar` or
+`.jar` path. Registration stays explicit and happens at build time: the
+generated `GeneratedAppPlugins` list is still fixed when the APK is built,
+and nothing is discovered at run time.
+
+## 2. The plugin file
+
+```toml
+# libmobile-plugin.toml
+schema = 1
+
+[group.main]
+plugins = ["dev.tmzt.adsim.AdsimPlugin"]
+sources = ["android/java"]
+application = [
+  '''<activity android:name="dev.tmzt.adsim.AdsimActivity" android:exported="false" />''',
+]
+permissions = []
+manifest = []
+dependencies = []
+
+[group.debug]
+plugins = ["dev.tmzt.adsim.AdsimInspectorPlugin"]
+sources = ["android/debug"]
+```
+
+- **`schema`**, required, is `1`. A file with another value is refused,
+  naming the file and the value, so a later schema cannot be misread.
+- **`group.<name>`**: at least one group. Names are
+  `[a-z][a-z0-9-]*`. `main` is the group taken when none is named; a file
+  without `main` can still be registered by naming one of its groups.
+- In a group, each key is optional except `plugins`:
+
+  | Key | Type | Becomes |
+  | --- | --- | --- |
+  | `plugins` | array of class names, at least one | one `AppPlugin::new` each, in order |
+  | `sources` | array of paths, relative to the file's folder | `AppPlugin::sources` on each |
+  | `permissions` | array of strings | `AppPlugin::permission` |
+  | `manifest` | array of XML strings | `AppPlugin::manifest` |
+  | `application` | array of XML strings | `AppPlugin::application` |
+  | `dependencies` | array of `group:artifact:version` | `AppPlugin::dependency` |
+
+  Every value goes through the same checks as the builder call it
+  becomes (app plugins plan, 3.6). Here they return an `io::Error` that
+  names the file, the group and the value, and do not panic, because the
+  file is data that is not the app's own. Unknown keys are refused, so a
+  misspelt key is not silently ignored.
+- **The group's contributions are given to each of its classes**;
+  libmobile already lists each permission and element once.
+- **Inside an AAR or JAR, and in a companion file** (section 3), `sources`
+  is refused: the compiled classes are the AAR or JAR itself. In an AAR's
+  file, `permissions`, `manifest` and `application` are refused too,
+  because the AAR's own `AndroidManifest.xml` carries them and Gradle
+  merges it. `dependencies` is allowed, because a local AAR or JAR file
+  has no POM, so Gradle does not know what it depends on.
+
+## 3. Where it is found: `plugin_root(path, group)`
+
+`path` is relative to the app crate's root, or absolute (as `sources`
+resolves it). `plugin_root` takes the first of these that exists, in this
+order, and fails if there is none:
+
+| `path` is | Looked for, in order |
+| --- | --- |
+| a folder | `<path>/libmobile-plugin.toml`, then `<path>/META-INF/dev.highbay.libmobile/plugin.toml` (an unpacked AAR or JAR) |
+| a file ending `.aar` or `.jar` | the entry `META-INF/dev.highbay.libmobile/plugin.toml` inside it, then the companion `<path without extension>.libmobile.toml` beside it |
+
+- **An AAR's entry** sits in the AAR's root, beside `AndroidManifest.xml`
+  and `classes.jar`, as AGP's own
+  `META-INF/com/android/build/gradle/aar-metadata.properties` does. It is
+  read at build time and never packaged into the APK. A JAR's entry is in
+  the JAR's `META-INF`; a plugin author who does not want it in the APK
+  excludes it in the app's packaging options.
+- **The companion file** is for an AAR or JAR that cannot be rebuilt (a
+  vendor's): `vendor-sdk-2.1.aar` beside `vendor-sdk-2.1.libmobile.toml`.
+- **The group**: `None` takes `main`; `Some(name)` takes that group. A
+  missing group is an error that names the file and lists the groups it
+  has.
+- **An AAR or JAR registered by path** is also added to the app module as
+  `implementation(files("<absolute path>"))`, once.
+- A plugin compiled into an AAR that comes from Maven (a coordinate, not a
+  file) cannot be read before Gradle resolves it. Its companion file is
+  registered by path instead: a `.toml` file given to `plugin_root` is read
+  as a companion file, and its `dependencies` name the AAR's coordinate.
+- **When it is read**: `plugin_root` records the path and group;
+  `Project::generate` reads the files, before writing anything, and
+  returns an `io::Error` for any problem: no file found, a TOML syntax
+  error (with its line), a refused key or value, a missing group, or a
+  class registered twice, whether by `plugin` or `plugin_root`.
+  `generate` prints `cargo:rerun-if-changed` for each file read and for
+  each AAR or JAR.
+
+## 4. Decisions
+
+- **Feature `plugin-files`**, off by default, holds all of it, because it
+  adds two dependencies to libmobile's build-time code: `toml` (0.8,
+  `default-features = false`, features `parse` and `serde`) and `zip`
+  (2, `default-features = false`, feature `deflate`). Neither is built for
+  an app that does not turn the feature on, and neither is linked into
+  the app's cdylib, since only build scripts call `gradle`.
+- **The namespace is libmobile's Kotlin package**,
+  `META-INF/dev.highbay.libmobile/`, as R8 uses
+  `META-INF/com.android.tools/`. The file is `plugin.toml` there and
+  `libmobile-plugin.toml` at a source root, where the folder name cannot
+  carry the namespace.
+- **Not `META-INF/services/`**: its format lists classes for
+  `ServiceLoader`, which needs a public no-argument constructor, and a
+  Kotlin `object` has none; it also cannot carry the contributions.
+- **Not `<meta-data>` read at run time** (as AndroidX Startup does): the
+  app plugins plan keeps the plugin list fixed at build time.
+- **Version:** all additive (a new feature, new methods on a struct with
+  private fields, a new module), so a **patch: 0.5.12**.
+
+## 5. API
+
+```rust
+// libmobile::gradle, feature `plugin-files`
+impl Project {
+    /// The plugin described at `path` (section 3), its group `group`, or
+    /// "main" when `None`. Read by `generate`.
+    pub fn plugin_root(self, path: impl AsRef<Path>, group: Option<&str>) -> Self;
+}
+
+// libmobile::gradle::plugin_file, feature `plugin-files`
+pub const SCHEMA: u32 = 1;
+pub const FILE_NAME: &str = "libmobile-plugin.toml";
+pub const ENTRY: &str = "META-INF/dev.highbay.libmobile/plugin.toml";
+pub const COMPANION_SUFFIX: &str = ".libmobile.toml";
+pub const MAIN_GROUP: &str = "main";
+
+/// Where the file was found (section 3's table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    SourceRoot(PathBuf),
+    Unpacked(PathBuf),
+    Entry { archive: PathBuf },
+    Companion { file: PathBuf, archive: Option<PathBuf> },
+}
+
+/// Finds and reads the file for `path`, and returns the group's plugins,
+/// checked, and where it was found. What `generate` calls; public so a
+/// build script or a test can inspect a plugin without generating.
+pub fn read(path: &Path, group: Option<&str>) -> io::Result<(Found, Vec<AppPlugin>)>;
+```
+
+## 6. Steps
+
+1. **The schema and its reader.** `src/gradle/plugin_file.rs` (or the
+   `plugin_file` module inside `gradle.rs`), the feature and its two
+   dependencies, `read` for folders and companion files, and the
+   conversion to `AppPlugin`s with section 2's checks returning errors.
+   **Done when:** host tests read a source-root file with `main` and a
+   named group, refuse a wrong `schema`, an unknown key, a missing group
+   (listing the groups), `sources` in a companion file, and each value
+   the builder would refuse, each error naming the file and the group.
+2. **Inside an AAR or JAR.** `read` opens `.aar` and `.jar` files with
+   `zip`, takes `ENTRY`, then falls back to the companion; an unpacked
+   folder's `META-INF` entry. **Done when:** host tests, with AARs and
+   JARs written by the test, find the entry, prefer it over a companion,
+   fall back to the companion, refuse `application` in an AAR's file, and
+   report "no plugin file" naming each place looked.
+3. **Registration.** `Project::plugin_root`; `generate` reads each
+   registered root, adds the AAR or JAR as `implementation(files(...))`,
+   prints `rerun-if-changed`, and refuses a class registered twice.
+   **Done when:** a host test generates a project from a source-root file
+   and from an AAR, and the generated `GeneratedAppPlugins.kt`, manifest
+   and `app/build.gradle.kts` are as `Project::plugin` would have written
+   them, plus the `files(...)` line for the AAR.
+4. **On a phone.** adsim ships `libmobile-plugin.toml` (in adsim's own
+   plan and release), and an example app registers it with
+   `plugin_root(adsim_root, None)`. **Done when:** the example's APK shows
+   adsim's ad on the S23, as Felt's does with the constants.
+5. **Release 0.5.12.** README (the feature, the file, the search order),
+   the decision table row, `VERSIONS.md`, tag `v0.5.12`. **Done when:**
+   the tag exists and libmorph-build can enable the feature.
+
+Outside this plan, each in its own repository and plan: libmorph-build
+turns `plugin-files` on in a patch release; adsim adds its file and
+`adsim::build::root()`; Felt moves to that libmorph-build and replaces its
+three adsim lines with `plugin_root`.
+
+## 7. Open questions for the owner
+
+- **The feature:** off by default as proposed, or always on (adding
+  `toml` and `zip` to every app's build)?
+- **Contributions in an AAR's file:** refused as proposed (the AAR's
+  manifest has them), or allowed for an AAR whose manifest cannot be
+  changed?
+- **Step 4's example app:** a new `examples/plugin-root` in libmobile, or
+  Felt's poker app once libmorph-build has the feature?
