@@ -1580,3 +1580,7 @@ The capture release was committed on `main` as 0.5.9 (`1dc732e`), but
 owner's decision, the capture release is renumbered 0.5.10 and tagged
 `v0.5.10` in its own commit. The `textcode` branch keeps 0.5.9. libmorph's
 capture pause plan takes 0.5.10 where it says 0.5.9.
+
+## 2026-12-12 14:33 EST — Plugin files (plan 20261212_01_PLUGIN_FILES_PLAN)
+
+New planned work: an app plugin described by its own `libmobile-plugin.toml` (or the same file inside or beside an AAR or JAR) and registered by one call, `Project::plugin_root(path, group)`, which searches the supported locations and takes the named group or `main`; asked for by the owner after adsim's registration. Draft, awaiting approval.
