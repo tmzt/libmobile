@@ -344,3 +344,10 @@ And after step 5 (release 0.5.12):
 Corrects amendment A's coordinate rule, which reads "no `/`, `\\\\` or
 whitespace": the character meant is a single backslash (`\\`), as in a
 Windows path.
+
+## Amendment — 2026-12-12 14:36 EST: the backslash, again
+
+The previous amendment's quotes came out doubled as well. Amendment A's
+coordinate rule reads "no `/`, `\\` or whitespace"; the characters meant
+are a slash and one backslash (`\`), as in a Windows path. This
+replaces both earlier wordings.
