@@ -1,7 +1,7 @@
 ---
 title: Plugin files, an app plugin described by its own TOML and registered by its root
 date: 2026-12-12
-status: Draft
+status: In implementation
 covers:
   - "The plugin file: one TOML schema naming an app plugin's objects and contributions in groups, with a `main` group"
   - "Where it is found: `libmobile-plugin.toml` at a source root, `META-INF/dev.highbay.libmobile/plugin.toml` inside an AAR or JAR (or an unpacked one), and a companion `<name>.libmobile.toml` beside an AAR or JAR"
@@ -351,3 +351,17 @@ The previous amendment's quotes came out doubled as well. Amendment A's
 coordinate rule reads "no `/`, `\\` or whitespace"; the characters meant
 are a slash and one backslash (`\`), as in a Windows path. This
 replaces both earlier wordings.
+
+## Amendment — 2026-12-12 14:42 EST: implementation started; the document is now immutable
+
+The owner, 2026-12-12: "keep that as a draft plan, let's start with the
+first-party plugins like adsim naming their own libmobile toml" (the
+adapters crate of amendment D stays a draft, with no repository yet).
+Implementation starts with this commit: step 1 for source-root files and
+companion `.toml` files given by path, and step 3's `plugin_root` for
+them. Section 7's first question is taken as proposed: `plugin-files` is
+off by default. Its other two questions, AAR and JAR files (step 2),
+catalogs (step 3a), the phone check, the release and the built-in plugins'
+files are still to come. The document is now immutable: it changes only
+on the owner's explicit instruction, and departures are recorded in
+CHANGES.md.

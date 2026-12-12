@@ -137,6 +137,10 @@ fn forward_lines(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "plugin-files")]
+#[path = "plugin_file.rs"]
+pub mod plugin_file;
+
 /// Builder over [`GradleProject`] that fills the rest from the cargo build.
 pub struct Project {
     spec: GradleProject,
@@ -148,6 +152,9 @@ pub struct Project {
     service_keeps_running: bool,
     /// The app's own plugins, in registration (dispatch) order.
     plugins: Vec<AppPlugin>,
+    /// Plugins registered by where they are, read by `generate`.
+    #[cfg(feature = "plugin-files")]
+    roots: Vec<(PathBuf, Option<String>)>,
     #[cfg(feature = "icons")]
     icon: Option<Icon>,
 }
@@ -167,6 +174,8 @@ impl Project {
             service_types: None,
             service_keeps_running: false,
             plugins: Vec::new(),
+            #[cfg(feature = "plugin-files")]
+            roots: Vec::new(),
             #[cfg(feature = "icons")]
             icon: None,
         }
@@ -324,6 +333,41 @@ impl Project {
         self
     }
 
+    /// Register the plugin described at `path` (feature `plugin-files`):
+    /// a folder holding `libmobile-plugin.toml`, or a companion `.toml`
+    /// file, relative to the crate root or absolute. `group` names the
+    /// group to take, `None` meaning `main`. The file is read by
+    /// [`generate`](Self::generate), which fails, naming it, when it is
+    /// missing or wrong, or when a class it names is already registered;
+    /// see [`plugin_file`].
+    #[cfg(feature = "plugin-files")]
+    pub fn plugin_root(mut self, path: impl AsRef<Path>, group: Option<&str>) -> Self {
+        self.roots
+            .push((crate_path(path.as_ref()), group.map(str::to_string)));
+        self
+    }
+
+    /// Reads every root registered with `plugin_root`, in order, after the
+    /// plugins registered with `plugin`.
+    #[cfg(feature = "plugin-files")]
+    fn read_roots(&mut self) -> io::Result<()> {
+        for (path, group) in std::mem::take(&mut self.roots) {
+            let (found, plugins) = plugin_file::read(&path, group.as_deref())?;
+            println!("cargo:rerun-if-changed={}", found.file().display());
+            for plugin in plugins {
+                if self.plugins.iter().any(|p| p.class == plugin.class) {
+                    return Err(io::Error::other(format!(
+                        "libmobile: app plugin {} is registered twice (again by {})",
+                        plugin.class,
+                        found.file().display()
+                    )));
+                }
+                self.plugins.push(plugin);
+            }
+        }
+        Ok(())
+    }
+
     /// A Gradle script (relative to the crate root, or absolute) the app
     /// module applies after everything generated: signing, extra
     /// dependencies, resources.
@@ -354,6 +398,8 @@ impl Project {
         if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
             return Ok(None);
         }
+        #[cfg(feature = "plugin-files")]
+        self.read_roots()?;
         let target = env_var("TARGET")?;
         let abi = codegen::android_abi(&target)
             .ok_or_else(|| io::Error::other(format!("no Android ABI for target {target}")))?;
@@ -763,10 +809,7 @@ impl AppPlugin {
     /// letters, digits, `_` and `.`.
     pub fn permission(mut self, name: &str) -> Self {
         assert!(
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'),
+            valid_permission(name),
             "libmobile: app plugin {}: invalid permission {name:?}",
             self.class
         );
@@ -794,12 +837,8 @@ impl AppPlugin {
     /// An `implementation` dependency, `group:artifact:version` (or with a
     /// classifier, four parts). Panics on anything else.
     pub fn dependency(mut self, coordinate: &str) -> Self {
-        let parts: Vec<&str> = coordinate.split(':').collect();
         assert!(
-            (3..=4).contains(&parts.len())
-                && parts.iter().all(|p| {
-                    !p.is_empty() && !p.chars().any(|c| c.is_whitespace() || "'\"\\$".contains(c))
-                }),
+            valid_coordinate(coordinate),
             "libmobile: app plugin {}: invalid dependency {coordinate:?} \
              (group:artifact:version)",
             self.class
@@ -867,11 +906,35 @@ fn push_once(list: &mut Vec<String>, item: &str) {
 }
 
 fn check_element(class: &str, xml: &str) {
-    let xml = xml.trim();
     assert!(
-        xml.len() >= 2 && xml.starts_with('<') && xml.ends_with('>'),
-        "libmobile: app plugin {class}: {xml:?} is not an XML element"
+        valid_element(xml),
+        "libmobile: app plugin {class}: {:?} is not an XML element",
+        xml.trim()
     );
+}
+
+/// A `uses-permission` name: letters, digits, `_` and `.`.
+fn valid_permission(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// Starts with `<` and ends with `>`, after trimming.
+fn valid_element(xml: &str) -> bool {
+    let xml = xml.trim();
+    xml.len() >= 2 && xml.starts_with('<') && xml.ends_with('>')
+}
+
+/// `group:artifact:version`, or with a classifier: 3 or 4 non-empty parts,
+/// no whitespace or quotes.
+fn valid_coordinate(coordinate: &str) -> bool {
+    let parts: Vec<&str> = coordinate.split(':').collect();
+    (3..=4).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && !p.chars().any(|c| c.is_whitespace() || "'\"\\$".contains(c)))
 }
 
 /// Whether Kotlin source `text` has `object <name>` as whole words.
@@ -1217,6 +1280,39 @@ mod tests {
 
     fn file<'a>(files: &'a [(&'static str, String)], name: &str) -> &'a str {
         &files.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[cfg(feature = "plugin-files")]
+    #[test]
+    fn a_plugin_root_generates_what_the_builder_would() {
+        let s = Scratch::new("plugin-root");
+        s.write(
+            plugin_file::FILE_NAME,
+            "schema = 1\n[group.main]\nplugins = [\"dev.tmzt.adsim.AdsimPlugin\"]\n\
+             sources = [\"android/java\"]\n\
+             application = ['<activity android:name=\"dev.tmzt.adsim.AdsimActivity\" />']\n",
+        );
+        s.write(
+            "android/java/dev/tmzt/adsim/AdsimPlugin.kt",
+            "package dev.tmzt.adsim\nobject AdsimPlugin\n",
+        );
+        let mut by_root = Project::new("dev.example.app").plugin_root(&s.0, None);
+        by_root.read_roots().unwrap();
+        let by_builder = Project::new("dev.example.app").plugin(
+            AppPlugin::new("dev.tmzt.adsim.AdsimPlugin")
+                .sources(s.0.join("android/java"))
+                .application(r#"<activity android:name="dev.tmzt.adsim.AdsimActivity" />"#),
+        );
+        assert_eq!(project_files(&by_root), project_files(&by_builder));
+        for plugin in &by_root.plugins {
+            plugin.check_sources().unwrap();
+        }
+
+        let mut twice = Project::new("dev.example.app")
+            .plugin(AppPlugin::new("dev.tmzt.adsim.AdsimPlugin"))
+            .plugin_root(&s.0, None);
+        let err = twice.read_roots().unwrap_err().to_string();
+        assert!(err.contains("registered twice"), "{err}");
     }
 
     fn media_store_plugin() -> AppPlugin {
