@@ -235,3 +235,106 @@ three adsim lines with `plugin_root`.
   changed?
 - **Step 4's example app:** a new `examples/plugin-root` in libmobile, or
   Felt's poker app once libmorph-build has the feature?
+
+## Amendment — 2026-12-12 14:36 EST: catalogs, adapters in a crate of their own, and one file per built-in plugin
+
+Agreed with the owner on 2026-12-12: "we should also support a naming
+convention for companion files which also searches in libmobile (I don't
+know if we want common libraries like AdMob to be built-in), we could
+also read our toml during build when building libmobile if we do", then
+"no, it would be one toml per plugin instead of all in one toml for the
+built-in build, right a crate of plugin adapters and third-party
+definitions, starting with common ones like AdMob". The plan stays Draft;
+section 7's questions stay open.
+
+**A. Companion files named by coordinate, found in catalogs.** Adds to
+section 3.
+
+- A *catalog* is a folder of companion files named after the Maven
+  coordinate they describe: `<groupId>/<artifactId>.libmobile.toml`,
+  or, for one version only, `<groupId>/<artifactId>-<version>.libmobile.toml`,
+  which is taken first when it exists. Example:
+  `com.google.android.gms/play-services-ads.libmobile.toml`.
+- `Project::plugin_catalog(dir)` adds a catalog; catalogs are searched in
+  the order they were added. `dir` resolves as `sources` does.
+- `plugin_root` also takes a coordinate: a string of exactly three
+  `:`-separated parts with no `/`, `\\` or whitespace
+  (`com.google.android.gms:play-services-ads:25.5.0`) is a coordinate,
+  never a path. It is looked up in the catalogs, and the coordinate
+  itself is added as a dependency of the generated app module. A
+  coordinate found in no catalog is an error that names each catalog
+  searched.
+- libmobile ships no catalog of its own.
+
+**B. A group may have no `plugins`.** Replaces section 2's "each key is
+optional except `plugins`" and the table's "at least one": `plugins` is
+optional, so a group can only add dependencies or manifest elements (a
+third-party library that needs no adapter). A group with no plugins and
+no contributions is refused.
+
+**C. A catalog entry may carry its adapter's sources.** Replaces, for
+catalog entries only, section 2's "in a companion file, `sources` is
+refused": a catalog entry's `sources` are relative to the entry's own
+file, so a catalog can ship the Kotlin adapter that drives a third-party
+SDK beside the definition that names the SDK. `sources` stays refused
+in an AAR's or JAR's own file and in a companion file beside an AAR or JAR.
+
+**D. Adapters and third-party definitions live in a crate of their own.**
+Neither AdMob nor any other third-party SDK is built into libmobile. A
+separate crate, in its own repository and under its own plan, holds the
+adapters (`MobileActivityPlugin` objects driving the SDKs) and their
+catalog entries, starting with common ones such as AdMob. It exposes its
+catalog folder from Rust, and an app adds it with `plugin_catalog`:
+
+```rust
+.plugin_catalog(adapters::catalog())
+.plugin_root("com.google.android.gms:play-services-ads:25.5.0", None)
+```
+
+**E. libmobile's own plugins: one file per plugin, read by libmobile's
+build.** Each of libmobile's plugin folders under
+`android/java/dev/highbay/libmobile/` gains its own
+`libmobile-plugin.toml` (a `main` group: its object, permissions,
+manifest elements and dependencies), and libmobile's `build.rs` reads
+those files in place of the plugin entries in `codegen::PLUGINS`. Cargo
+features still choose which plugins are staged. The generated
+`GeneratedPlugins.kt` and `libmobile.gradle` stay byte for byte the same
+for every feature set; this is checked by a test that compares them
+before and after.
+
+**F. Dependencies.** Replaces section 4's first point: `toml` becomes a
+build-dependency of libmobile always (for E), and a normal dependency
+under `plugin-files`; `zip` stays under `plugin-files`.
+
+**G. API.** Adds to section 5:
+
+```rust
+impl Project {
+    /// A folder of companion files named by coordinate (amendment A).
+    pub fn plugin_catalog(self, dir: impl AsRef<Path>) -> Self;
+}
+// plugin_file
+pub const CATALOG_SUFFIX: &str = ".libmobile.toml";
+pub fn is_coordinate(s: &str) -> bool;
+// Found gains:
+//     Catalog { file: PathBuf, coordinate: String },
+pub fn read_in(catalogs: &[PathBuf], path_or_coordinate: &str, group: Option<&str>)
+    -> io::Result<(Found, Vec<AppPlugin>)>;
+```
+
+**H. Steps.** Adds to section 6, before step 4:
+
+- **3a. Catalogs.** `plugin_catalog`, coordinates in `plugin_root`,
+  groups without plugins, catalog sources. **Done when:** host tests find
+  a version-specific entry before the general one, add the coordinate as
+  a dependency, read a group with no plugins, take an entry's `sources`
+  relative to the entry, and name every catalog searched when a
+  coordinate is missing.
+
+And after step 5 (release 0.5.12):
+
+- **6. libmobile's own plugins from their files** (amendment E),
+  released as 0.5.13, a patch since no public API changes. **Done
+  when:** every plugin folder has its file, `codegen::PLUGINS` no longer
+  lists their contributions, and the before-and-after test passes for
+  every feature set.
