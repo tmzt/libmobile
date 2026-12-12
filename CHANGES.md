@@ -1588,3 +1588,7 @@ New planned work: an app plugin described by its own `libmobile-plugin.toml` (or
 ## 2026-12-12 14:42 EST — Plugin files: first-party plugins first (plan 20261212_01_PLUGIN_FILES_PLAN)
 
 A small departure in order, at the owner's request: step 3's `plugin_root` is built for source-root files and companion `.toml` files before step 2 (AAR and JAR files), so first-party plugins such as adsim can name their own `libmobile-plugin.toml` now. `plugin_file::read` returns an error for `.aar` and `.jar` paths until step 2. The builder's permission, element and coordinate checks move into functions that the builder and the reader share, with no change in what they accept.
+
+## 2026-12-12 14:50 EST — Plugin files released before their last steps (plan 20261212_01_PLUGIN_FILES_PLAN)
+
+A departure in order, at the owner's request: 0.5.12 is released with steps 1 and 3 for source-root and companion files only, so libmorph-build and then Felt can register adsim with `plugin_root`. Step 2 (AAR and JAR files), step 3a (catalogs), step 4 (the phone check) and step 6 (libmobile's own plugins from their files) follow in later patch releases. The README documents what is released.
