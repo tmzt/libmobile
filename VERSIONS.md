@@ -488,3 +488,14 @@ changes beyond those two:
 - Added (0.5.10): `android::CaptureStream::release()` and `is_open()`.
 - Changed (0.5.9): the camera QR reader runs on libtextcode 0.1.0, with
   the public API unchanged.
+
+## 0.5.12 — 2026-12-12 (tag `v0.5.12`)
+
+Plugin files (docs/design/20261212_01_PLUGIN_FILES_PLAN.md), released
+for source-root and companion files ahead of the plan's later steps.
+Additive:
+
+- Added: feature `plugin-files` (adds `toml` 0.8).
+- Added: `gradle::Project::plugin_root(path, group)`.
+- Added: `gradle::plugin_file` with `read`, `Found`, `SCHEMA`,
+  `FILE_NAME`, `ENTRY`, `COMPANION_SUFFIX` and `MAIN_GROUP`.
