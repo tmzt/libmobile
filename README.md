@@ -74,6 +74,7 @@ examples/
 | `disk-space`  | `disk_space/DiskSpacePlugin` | `disk_space::statvfs_space` (any Unix host), `android::disk_space::space`, `watch` and `unwatch`; `MobileEvent::DiskSpace`; adds `libc`; no permission |
 | `tokio`       | none                       | `system_events::subscribe_tokio` (turns on `system-events`) |
 | `icons`       | none                       | `gradle::Icon` and `Project::icon`: the launcher icon from PNGs (build-dependency only; adds `image`) |
+| `plugin-files` | none                     | `gradle::plugin_file` and `Project::plugin_root`: an app plugin described by its own `libmobile-plugin.toml` (build-dependency only; adds `toml`) |
 
 ## Usage
 
@@ -218,6 +219,34 @@ object MediaStorePlugin : dev.highbay.libmobile.MobileActivityPlugin {
   reach libmobile's capabilities through the app's own native method and
   libmobile's Rust API. Activity and permission request codes `0x4000` to
   `0x7FFF` are libmobile's.
+
+A plugin that ships in a crate of its own can describe itself in a
+`libmobile-plugin.toml` at its root (feature `plugin-files`), so the app
+names only where it is:
+
+```toml
+schema = 1
+
+[group.main]
+plugins = ["dev.tmzt.adsim.AdsimPlugin"]
+sources = ["android/java"]          # relative to this file
+application = ['<activity android:name="dev.tmzt.adsim.AdsimActivity" />']
+# also: permissions, manifest, dependencies
+```
+
+```rust
+Project::new("dev.example.app")
+    .plugin_root(adsim::build::root(), None)       // group "main"
+    .generate()?;
+```
+
+`plugin_root` takes a folder holding `libmobile-plugin.toml`, or a
+companion `.toml` file (no `sources`; for a plugin compiled into an AAR
+named in its `dependencies`), and a group name, `None` meaning `main`.
+`generate()` reads the file and checks every value as the builder would,
+failing with the file and group named; unknown keys are refused. AAR and
+JAR files and catalogs come later
+([plan](docs/design/20261212_01_PLUGIN_FILES_PLAN.md)).
 
 In your own Gradle project, subclass `MobileNativeActivity` with
 `override val plugins = GeneratedPlugins.activePlugins + GeneratedAppPlugins.plugins + MyPlugin`,
