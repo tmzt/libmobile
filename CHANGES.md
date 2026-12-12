@@ -1584,3 +1584,7 @@ capture pause plan takes 0.5.10 where it says 0.5.9.
 ## 2026-12-12 14:33 EST — Plugin files (plan 20261212_01_PLUGIN_FILES_PLAN)
 
 New planned work: an app plugin described by its own `libmobile-plugin.toml` (or the same file inside or beside an AAR or JAR) and registered by one call, `Project::plugin_root(path, group)`, which searches the supported locations and takes the named group or `main`; asked for by the owner after adsim's registration. Draft, awaiting approval.
+
+## 2026-12-12 14:42 EST — Plugin files: first-party plugins first (plan 20261212_01_PLUGIN_FILES_PLAN)
+
+A small departure in order, at the owner's request: step 3's `plugin_root` is built for source-root files and companion `.toml` files before step 2 (AAR and JAR files), so first-party plugins such as adsim can name their own `libmobile-plugin.toml` now. `plugin_file::read` returns an error for `.aar` and `.jar` paths until step 2. The builder's permission, element and coordinate checks move into functions that the builder and the reader share, with no change in what they accept.
