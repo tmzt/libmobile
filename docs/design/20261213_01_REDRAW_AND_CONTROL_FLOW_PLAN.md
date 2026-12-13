@@ -358,3 +358,30 @@ rate. It is counted here as not breaking; see question 1.
    libmobile delivers redraws whenever a window exists, as winit does;
    Android may slow or stop vsync for an app it considers hidden. Is that
    the wanted rule, or should redraws stop at `Pause`?
+
+## Amendment — 2026-12-13 01:16 EST: the owner's answers; Vsync gives the period
+
+The owner answered section 6. This replaces open questions 1, 3 and 4 and
+adds to section 3's `Vsync`.
+
+1. **0.5.13** (question 1): waking the loop on a bridge report fixes a
+   delay; it is not counted as breaking.
+2. **Redraws stop at `Pause`** (question 4) and resume at `Resume`,
+   which requests one redraw. A request made while paused is kept and
+   delivered at `Resume`.
+3. **The vsync thread stays** (question 3); asking android-activity
+   upstream is not part of this plan.
+4. **`Vsync` gives the refresh period,** for libmorph's deadlines (its
+   plan's amendment of this time): `Vsync { frame_time_nanos,
+   period_nanos }`. `period_nanos` is the median of the last 8 intervals
+   between frame callbacks, or, before 8 have come, the display's refresh
+   rate from `ANativeWindow`/`AChoreographer` where available (API 30's
+   refresh-rate callback), else 16,666,667. `Vsync` is already
+   `#[non_exhaustive]`, so this is additive. The app may also read the
+   last known period with `android::vsync_period()` between frames, to
+   schedule a wake one period early.
+5. Question 2 (frame timelines) stays open for later.
+
+Step 1's host tests add the median of intervals; step 2's Done when adds:
+`period_nanos` on the S23 matches its refresh rate (8.3 ms at 120 Hz,
+16.7 ms at 60 Hz) within 0.5 ms.
