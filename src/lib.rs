@@ -98,9 +98,8 @@ mod notification;
 pub mod notify;
 mod permission_gate;
 // The redraw state machine serves `android::run`; it builds and is tested on
-// every host. Unused on Android too until the loop takes it (the redraw
-// plan's step 2).
-#[allow(dead_code)]
+// every host.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod redraw;
 pub mod secure_store;
 #[cfg(feature = "foreground-service")]

@@ -23,8 +23,7 @@ pub(crate) fn wake() {
 }
 
 /// Set by `run` at its start, cleared at its end.
-// Unused on Android until `run` sets it (the redraw plan's step 2).
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn set_waker(waker: Option<Waker>) {
     *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = waker;
 }

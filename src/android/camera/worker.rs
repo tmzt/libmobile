@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use android_activity::{AndroidApp, AndroidAppWaker};
+use android_activity::AndroidApp;
 use jni::objects::JIntArray;
 use jni::{jni_sig, jni_str};
 
@@ -143,7 +143,6 @@ pub(super) enum NdkEvent {
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 static EVENTS: Mailbox<CameraEvent> = Mailbox::new();
-static WAKER: Mutex<Option<AndroidAppWaker>> = Mutex::new(None);
 /// Whether the activity is resumed; kept even while the thread is not
 /// running, so it starts knowing.
 static RESUMED: AtomicBool = AtomicBool::new(false);
@@ -245,15 +244,9 @@ pub(super) fn take_events() -> Vec<CameraEvent> {
     EVENTS.take()
 }
 
+/// Queue an event for the main loop; the push wakes it (`crate::wake`).
 fn emit(event: CameraEvent) {
     EVENTS.push(event);
-    wake();
-}
-
-fn wake() {
-    if let Some(waker) = lock(&WAKER).as_ref() {
-        waker.wake();
-    }
 }
 
 // ── The thread ───────────────────────────────────────────────────────────────
@@ -521,7 +514,6 @@ impl Worker {
     }
 
     fn set_app(&mut self, app: AndroidApp) {
-        *lock(&WAKER) = Some(app.create_waker());
         self.app = Some(app);
     }
 
@@ -832,7 +824,6 @@ impl Worker {
         }
         self.gate.clear();
         reset_shared(None);
-        *lock(&WAKER) = None;
         self.app = None;
     }
 
@@ -987,7 +978,7 @@ impl Worker {
                     shared.preview = Some(Arc::new(frame));
                 }
             }
-            wake();
+            crate::wake::wake();
         }
         #[cfg(feature = "camera-capture")]
         if streams.config.still.is_none()
