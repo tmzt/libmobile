@@ -499,3 +499,25 @@ Additive:
 - Added: `gradle::Project::plugin_root(path, group)`.
 - Added: `gradle::plugin_file` with `read`, `Found`, `SCHEMA`,
   `FILE_NAME`, `ENTRY`, `COMPANION_SUFFIX` and `MAIN_GROUP`.
+
+## 0.5.13 — 2026-12-13 (tag `v0.5.13`)
+
+Redraws on request, paced by vsync, and winit's control flow
+(docs/design/20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN.md). Additive:
+
+- Added: `android::request_redraw()`, from any thread.
+- Added: `android::vsync_period()`, the last known refresh period.
+- Added: `MobileApp::redraw_requested(app, vsync)`, called after `tick`
+  at most once per vsync while a redraw is pending, a window exists and
+  the activity is resumed. libmobile requests a redraw itself on
+  `WindowCreated`, `WindowResized`, `RedrawNeeded` and `Resume`.
+- Added: `MobileApp::control_flow()`, defaulting to the wait
+  `poll_timeout` gave.
+- Added: `ControlFlow { Poll, Wait, WaitUntil(Instant) }`, with
+  `poll_timeout` and `from_poll_timeout`, and `Vsync { frame_time_nanos,
+  period_nanos }` (`#[non_exhaustive]`), at the crate root and in
+  `android`.
+- Changed (not breaking): `MobileApp::poll_timeout` is deprecated.
+- Changed: Kotlin bridge reports (every `Mailbox::push` and
+  `Latest::set`) and finished `Workers::spawn` tasks wake a waiting main
+  loop.
