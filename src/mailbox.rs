@@ -4,7 +4,9 @@
 //! thread for lifecycle and inset callbacks, a Credential Manager executor for
 //! the login result. None of those may touch the app's state directly, so each
 //! bridge pushes into a process-wide static here and the main loop drains it
-//! once per tick.
+//! once per tick. Every push and set also wakes the main loop, so a report
+//! is delivered at once even while the loop waits under
+//! `ControlFlow::Wait`.
 //!
 //! Two shapes, because two kinds of thing cross:
 //! * [`Mailbox`] — a queue of *commands* (an intent, a login outcome). Every
@@ -29,11 +31,13 @@ impl<T> Mailbox<T> {
         }
     }
 
+    /// Queue `item` and wake the main loop.
     pub fn push(&self, item: T) {
         self.queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(item);
+        crate::wake::wake();
     }
 
     /// Everything pushed since the last call, oldest first.
@@ -60,12 +64,16 @@ impl<T> Latest<T> {
         }
     }
 
-    /// Replace the pending value. Returns the value that was pending, if any.
+    /// Replace the pending value and wake the main loop. Returns the value
+    /// that was pending, if any.
     pub fn set(&self, value: T) -> Option<T> {
-        self.slot
+        let old = self
+            .slot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .replace(value)
+            .replace(value);
+        crate::wake::wake();
+        old
     }
 
     /// The newest value since the last call, or `None` if nothing changed.

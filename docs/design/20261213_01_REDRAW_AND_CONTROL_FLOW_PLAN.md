@@ -1,7 +1,7 @@
 ---
 title: Redraws on request, paced by vsync, and winit's control flow for the main loop
 date: 2026-12-13
-status: Draft
+status: In implementation
 covers:
   - "`android::request_redraw()`: ask for one redraw, from any thread, as winit's `Window::request_redraw`"
   - "`MobileApp::redraw_requested(app, vsync)`: the redraw callback, as winit's `WindowEvent::RedrawRequested`, called at most once per vsync and only while a redraw is pending and a window exists"
@@ -385,3 +385,13 @@ adds to section 3's `Vsync`.
 Step 1's host tests add the median of intervals; step 2's Done when adds:
 `period_nanos` on the S23 matches its refresh rate (8.3 ms at 120 Hz,
 16.7 ms at 60 Hz) within 0.5 ms.
+
+## Amendment — 2026-12-13 01:22 EST: implementation started; the document is now immutable
+
+The owner approved the plan with its amendment of 01:16 EST ("build
+libmobile"). Implementation starts with this commit, step 1: the
+platform-free `ControlFlow`, `Vsync` (with `period_nanos`), the redraw
+state machine with the refresh period's median, and the main loop's waker,
+which every mailbox push, `Latest::set` and finished `Workers::spawn` task
+now calls. The document is now immutable: it changes only on the owner's
+explicit instruction, and departures are recorded in CHANGES.md.

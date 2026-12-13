@@ -16,13 +16,21 @@
 //! }
 //! ```
 //!
-//! [`Workers::spawn`] uses a plain OS thread. For an async runtime (`smol`,
-//! `tokio`, ...) hand the task a [`Workers::sender`] instead — the channel is
-//! the whole contract, so libmobile depends on no executor:
+//! [`Workers::spawn`] uses a plain OS thread, and wakes the main loop when
+//! its task finishes, so the result is drained at once even under
+//! `ControlFlow::Wait`. For an async runtime (`smol`, `tokio`, ...) hand the
+//! task a [`Workers::sender`] instead — the channel is the whole contract, so
+//! libmobile depends on no executor — and, under `ControlFlow::Wait`, wake
+//! the loop after sending (`AndroidApp::create_waker`), since a bare channel
+//! send does not:
 //!
 //! ```ignore
 //! let tx = workers.sender();
-//! tokio_handle.spawn(async move { let _ = tx.send(fetch().await); });
+//! let waker = app.create_waker();
+//! tokio_handle.spawn(async move {
+//!     let _ = tx.send(fetch().await);
+//!     waker.wake();
+//! });
 //! ```
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -40,13 +48,16 @@ impl<T: Send + 'static> Workers<T> {
         Workers { tx, rx }
     }
 
-    /// A sender for tasks running on some other executor.
+    /// A sender for tasks running on some other executor. A send through it
+    /// does not wake the main loop: under `ControlFlow::Wait` the task must
+    /// wake it itself after sending, with `AndroidApp::create_waker`.
     pub fn sender(&self) -> Sender<T> {
         self.tx.clone()
     }
 
     /// Run `task` on a new named OS thread; its return value arrives through
-    /// [`Self::drain`]. A task that panics delivers nothing.
+    /// [`Self::drain`], and the main loop is woken when it does. A task that
+    /// panics delivers nothing.
     pub fn spawn<F>(&self, name: &str, task: F) -> std::io::Result<JoinHandle<()>>
     where
         F: FnOnce() -> T + Send + 'static,
@@ -57,6 +68,7 @@ impl<T: Send + 'static> Workers<T> {
             .spawn(move || {
                 // The receiver only goes away with the main loop itself.
                 let _ = tx.send(task());
+                crate::wake::wake();
             })
     }
 

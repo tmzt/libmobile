@@ -17,7 +17,7 @@
 //!   the staged root to Gradle's `sourceSets` and applies the plugins'
 //!   contributions (AARs, permissions, manifest elements). See [`codegen`].
 //! * **Rust**: platform-free types ([`insets`], [`intent`], [`link`], [`event`],
-//!   [`build_info`], [`worker`], [`mailbox`]) that build and test on any host, and the
+//!   [`build_info`], [`worker`], [`mailbox`], [`ControlFlow`]) that build and test on any host, and the
 //!   `android` module (target_os = "android") with the JNI bridges and
 //!   [`android::run`].
 //!
@@ -74,6 +74,7 @@ pub mod camera_intent;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 pub mod codegen;
+mod control_flow;
 #[cfg(feature = "disk-space")]
 pub mod disk_space;
 pub mod event;
@@ -96,6 +97,11 @@ mod notification;
 #[cfg(feature = "notifications")]
 pub mod notify;
 mod permission_gate;
+// The redraw state machine serves `android::run`; it builds and is tested on
+// every host. Unused on Android too until the loop takes it (the redraw
+// plan's step 2).
+#[allow(dead_code)]
+mod redraw;
 pub mod secure_store;
 #[cfg(feature = "foreground-service")]
 pub mod service;
@@ -105,6 +111,7 @@ pub mod system_events;
 // and are tested on every host.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod text_input;
+mod wake;
 pub mod worker;
 
 #[cfg(target_os = "android")]
@@ -112,6 +119,7 @@ pub mod android;
 
 #[cfg(feature = "cpal")]
 pub use audio_capture::{CaptureError, CaptureFormat, InputPreset};
+pub use control_flow::{ControlFlow, Vsync};
 pub use event::{MobileEvent, PermissionRequest, PermissionsOutcome, TrimLevel};
 pub use insets::{Insets, SafeArea};
 pub use intent::IntentData;
