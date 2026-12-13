@@ -164,19 +164,22 @@ impl Gpu {
         }
     }
 
-    pub(crate) fn render(&mut self, uniforms: &Uniforms) {
+    /// Draw one frame. Every image acquired here is presented. Returns
+    /// `true` when nothing was drawn because the surface was reconfigured,
+    /// so the caller asks for another redraw.
+    pub(crate) fn render(&mut self, uniforms: &Uniforms) -> bool {
         use wgpu::CurrentSurfaceTexture as Cst;
         let Some(sc) = self.swapchain.as_mut() else {
-            return;
+            return false;
         };
         let frame = match sc.surface.get_current_texture() {
             Cst::Success(frame) | Cst::Suboptimal(frame) => frame,
-            Cst::Timeout | Cst::Occluded => return,
+            Cst::Timeout | Cst::Occluded => return false,
             other => {
                 // Outdated / Lost / ...: reconfigure, try next frame.
                 log::warn!("wgpu: acquire failed ({other:?}), reconfiguring");
                 sc.surface.configure(&self.device, &sc.config);
-                return;
+                return true;
             }
         };
         self.queue
@@ -210,6 +213,7 @@ impl Gpu {
         }
         self.queue.submit([encoder.finish()]);
         frame.present();
+        false
     }
 }
 

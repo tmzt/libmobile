@@ -9,7 +9,17 @@
 //! * `WindowDestroyed` drops it — synchronously, because libmobile delivers
 //!   that event inside the poll callback, before Android takes the window back.
 //!
-//! A tap, or `--es cmd open-link`, opens [`LINK`] in the browser
+//! It draws only on request (`MobileApp::redraw_requested`, with
+//! `ControlFlow::Wait`): when libmobile asks (a new window, a resize,
+//! `RedrawNeeded`, `Resume`), on touches while the touch ripple shows, and,
+//! while the animation is on, every vsync. A tap turns the animation on or
+//! off (off at start), so one build shows an idle loop and an animating one;
+//! libmobile's `5 s: <n> redraws, <m> wakes` line is logged at debug, and
+//! the example logs `android::vsync_period` at each tap and every 600
+//! frames. See docs/design/20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN.md,
+//! step 3.
+//!
+//! `--es cmd open-link` opens [`LINK`] in the browser
 //! (`android::link::open_link`); `--es cmd open-link-later` tries again from
 //! a thread after 5 s, so that a call while the app is hidden can be tried.
 //!
@@ -111,8 +121,8 @@ mod app {
     };
     use libmobile::android::media_scan;
     use libmobile::android::{
-        AndroidApp, InputStatus, MobileApp, build_info, night_mode, run, set_system_bar_icons,
-        set_text_input_with,
+        AndroidApp, ControlFlow, InputStatus, MobileApp, Vsync, build_info, night_mode,
+        request_redraw, run, set_system_bar_icons, set_text_input_with, vsync_period,
     };
     use libmobile::text_input::{TextAction, TextInputOptions, TextKind};
     use std::time::{Duration, Instant};
@@ -439,10 +449,16 @@ mod app {
 
     struct WgpuApp {
         gpu: Option<Gpu>,
-        resumed: bool,
         uniforms: Uniforms,
-        start: Instant,
-        last_tick: Instant,
+        /// The animation clock, in seconds: it runs only while something
+        /// moves (the animation, or the touch ripple).
+        time: f32,
+        /// When the last frame was drawn.
+        last_frame: Instant,
+        /// A tap turns the animation on and off.
+        animating: bool,
+        /// Frames drawn, for the period's log line.
+        frames: u64,
         /// A finger is on the screen.
         down: bool,
         /// Where and when the press started, while it can still be a tap.
@@ -459,6 +475,11 @@ mod app {
             log::info!("wgpu example: keyboard: {name}");
             set_text_input_with(app, Some(""), options);
         }
+
+        /// Whether the next frame differs from this one.
+        fn moving(&self) -> bool {
+            self.animating || self.down || self.uniforms.strength > 0.002
+        }
     }
 
     impl MobileApp for WgpuApp {
@@ -472,12 +493,12 @@ mod app {
                         gpu.swapchain = None;
                     }
                 }
-                MobileEvent::Resume => {
-                    self.resumed = true;
-                    log_files_access();
+                // libmobile delivers no redraw while paused.
+                MobileEvent::Resume => log_files_access(),
+                MobileEvent::Insets(insets) => {
+                    self.uniforms.set_safe_area(insets.safe_area);
+                    request_redraw();
                 }
-                MobileEvent::Pause => self.resumed = false,
-                MobileEvent::Insets(insets) => self.uniforms.set_safe_area(insets.safe_area),
                 MobileEvent::TrimMemory(level) => log::info!("wgpu example: TrimMemory({level:?})"),
                 MobileEvent::Media(response) => log_media(response),
                 MobileEvent::DiskSpace(space) => log::info!("wgpu example: DiskSpace({space:?})"),
@@ -602,7 +623,12 @@ mod app {
                         .take()
                         .is_some_and(|(when, _)| when.elapsed() < TAP_TIME)
                     {
-                        open();
+                        self.animating = !self.animating;
+                        log::info!(
+                            "wgpu example: animating {}, vsync period {:.3} ms",
+                            self.animating,
+                            vsync_period().as_secs_f64() * 1e3
+                        );
                     }
                     self.down = false;
                 }
@@ -612,6 +638,8 @@ mod app {
                 }
                 _ => {}
             }
+            // The touch moves the ripple.
+            request_redraw();
             InputStatus::Handled
         }
 
@@ -624,25 +652,40 @@ mod app {
                 self.press = None;
                 self.open_keyboard(app);
             }
-            if !self.resumed {
-                return;
-            }
+        }
+
+        fn redraw_requested(&mut self, _app: &AndroidApp, vsync: Vsync) {
             let now = Instant::now();
-            let dt = (now - self.last_tick).as_secs_f32().min(0.1);
-            self.last_tick = now;
-            self.uniforms.time = (now - self.start).as_secs_f32();
+            // At most 0.1 s, so a frame after a still spell does not jump.
+            let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+            self.last_frame = now;
+            if self.moving() {
+                self.time += dt;
+            }
+            self.uniforms.time = self.time;
             self.uniforms.ease_strength(self.down, dt);
-            if let Some(gpu) = self.gpu.as_mut() {
-                gpu.render(&self.uniforms);
+            let retry = self
+                .gpu
+                .as_mut()
+                .is_some_and(|gpu| gpu.render(&self.uniforms));
+            self.frames += 1;
+            if self.animating && self.frames.is_multiple_of(600) {
+                log::info!(
+                    "wgpu example: vsync period {:.3} ms",
+                    vsync.period_nanos as f64 / 1e6
+                );
+            }
+            if retry || self.moving() {
+                request_redraw();
             }
         }
 
-        fn poll_timeout(&self) -> Option<Duration> {
-            // Continuous animation: never wait; Fifo present paces to vsync.
-            if self.resumed && self.gpu.is_some() {
-                Some(Duration::ZERO)
-            } else {
-                Some(libmobile::android::DEFAULT_POLL_TIMEOUT)
+        fn control_flow(&self) -> ControlFlow {
+            // Sleep until something happens, but wake for a long press,
+            // which no event announces.
+            match self.press {
+                Some((when, _)) if self.down => ControlFlow::WaitUntil(when + LONG_PRESS),
+                _ => ControlFlow::Wait,
             }
         }
     }
@@ -656,7 +699,7 @@ mod app {
                 .with_filter(
                     android_logger::FilterBuilder::new()
                         .parse(
-                            "info,libmobile::android::link=debug,libmobile::android::disk_space=debug",
+                            "info,libmobile::android::link=debug,libmobile::android::disk_space=debug,libmobile::android::vsync=debug",
                         )
                         .build(),
                 )
@@ -669,10 +712,11 @@ mod app {
             app,
             WgpuApp {
                 gpu: None,
-                resumed: false,
                 uniforms: Uniforms::default(),
-                start: Instant::now(),
-                last_tick: Instant::now(),
+                time: 0.0,
+                last_frame: Instant::now(),
+                animating: false,
+                frames: 0,
                 down: false,
                 press: None,
                 keyboard: 0,
