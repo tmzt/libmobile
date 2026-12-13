@@ -1592,3 +1592,7 @@ A small departure in order, at the owner's request: step 3's `plugin_root` is bu
 ## 2026-12-12 14:50 EST — Plugin files released before their last steps (plan 20261212_01_PLUGIN_FILES_PLAN)
 
 A departure in order, at the owner's request: 0.5.12 is released with steps 1 and 3 for source-root and companion files only, so libmorph-build and then Felt can register adsim with `plugin_root`. Step 2 (AAR and JAR files), step 3a (catalogs), step 4 (the phone check) and step 6 (libmobile's own plugins from their files) follow in later patch releases. The README documents what is released.
+
+## 2026-12-13 01:00 EST — Redraws on request and control flow (plan 20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN)
+
+New planned work: `android::request_redraw()`, `MobileApp::redraw_requested` and `ControlFlow { Poll, Wait, WaitUntil }` from `MobileApp::control_flow()`, matching winit, with redraws paced by AChoreographer frame callbacks posted only while a redraw is pending, and bridge reports waking a waiting loop, so an idle app sleeps; asked for by the owner, for libmorph's frames-on-request plan. Draft, awaiting approval.
