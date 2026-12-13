@@ -20,8 +20,9 @@ non-blocking main loop.
   plugin's contributions: AAR dependencies, permissions, and manifest elements.
   The app's own `build.rs` can also generate the entire Gradle project, so the
   app needs no Gradle files of its own.
-- **The main loop never blocks.** Lifecycle polling, bridge mailboxes, input,
-  and your `tick` all run on the main thread. Background work runs on worker
+- **The main loop never blocks, and sleeps when idle.** Lifecycle polling,
+  bridge mailboxes, input, your `tick` and your `redraw_requested` all run
+  on the main thread; redraws come on request, paced by vsync, as winit's. Background work runs on worker
   threads and sends results back over `mpsc` channels, which the loop drains
   with `try_recv`.
 
@@ -126,7 +127,7 @@ impl MobileApp for App {
         for result in self.jobs.drain() { // try_recv: never blocks
             log::info!("worker finished: {result}");
         }
-        // draw
+        // Advance state here; draw in `redraw_requested` (below).
     }
 }
 
@@ -142,6 +143,62 @@ fn android_main(app: AndroidApp) {
 `raw-window-handle` 0.6 target, so wgpu's safe `create_surface` accepts it.
 `android_activity` and `ndk` are re-exported, so the app uses the same versions
 libmobile links against.
+
+### Drawing on request
+
+The loop follows winit's redraw and control-flow API, so an app draws only
+when a frame is needed and sleeps otherwise:
+
+- `android::request_redraw()`, from any thread, asks for one redraw, as
+  winit's `Window::request_redraw`. Several requests before the next vsync
+  are one redraw.
+- `MobileApp::redraw_requested(app, vsync)` is called after `tick` when the
+  redraw is due: at the first iteration after the next vsync, only while a
+  window exists and the activity is resumed. Acquire the surface image,
+  draw and present there, and present every image you acquire. To keep
+  animating, call `request_redraw()` from it: the next call comes at the
+  following vsync. `vsync` carries the frame's time and the display's
+  refresh period (`period_nanos`); `android::vsync_period()` gives the
+  last known period between frames.
+- `MobileApp::control_flow()` says how the loop waits after an iteration:
+  `ControlFlow::Poll` (not at all), `Wait` (until input, a lifecycle
+  event, a bridge report, a finished `Workers::spawn` task or a due
+  redraw) or `WaitUntil(instant)` (for a timer). A pending redraw wakes
+  the loop whatever it returns.
+
+libmobile requests a redraw itself on `WindowCreated`, `WindowResized`,
+`RedrawNeeded` and `Resume`; anything else that changes what the app shows
+is the app's to request. A request made with no window or while paused
+waits for the next window or `Resume`. Redraws are paced by Android's
+vsync: libmobile posts an `AChoreographer` frame callback, on a
+`libmobile-vsync` thread of its own, only while a redraw is pending, so an
+idle app gets no callbacks and no wakes. At debug level libmobile logs
+`libmobile: 5 s: <n> redraws, <m> wakes` every 5 s while any happen, and
+nothing while idle (target `libmobile::android::vsync`).
+
+```rust
+use libmobile::android::{AndroidApp, ControlFlow, MobileApp, Vsync, request_redraw};
+
+impl MobileApp for App {
+    // event, input, tick as above; request_redraw() when state changes.
+    fn redraw_requested(&mut self, _app: &AndroidApp, _vsync: Vsync) {
+        // acquire, draw, present
+        if self.animating {
+            request_redraw();
+        }
+    }
+
+    fn control_flow(&self) -> ControlFlow {
+        ControlFlow::Wait
+    }
+}
+```
+
+`MobileApp::poll_timeout` is deprecated: the default `control_flow` is
+derived from it (100 ms by default), so an app written for 0.5.12, drawing
+in `tick`, waits as it did. A send through `Workers::sender()` does not
+wake the loop by itself; under `Wait`, wake it after sending with
+`AndroidApp::create_waker`.
 
 ### Gradle: generated
 
@@ -839,8 +896,11 @@ copying is the surface lifecycle:
 - `WindowDestroyed` drops it synchronously, inside the poll callback, before
   Android takes the window back.
 
-A tap, or `--es cmd open-link`, opens `https://example.com/a?k=secret`
-in the browser; `--es cmd open-link-later` tries again from a thread after
+It draws only on request, with `ControlFlow::Wait`: a still screen costs
+nothing. A tap turns the animation on or off (off at start); it logs
+`android::vsync_period` at each tap and every 600 frames, and libmobile's
+5 s redraw line at debug. `--es cmd open-link` opens
+`https://example.com/a?k=secret` in the browser; `--es cmd open-link-later` tries again from a thread after
 5 s, so a call while the app is hidden can be tried after Home.
 At start it logs the files and cache directories (`android::dirs`) and
 whether the files directory is `internal_data_path()`, and the build info
@@ -928,4 +988,4 @@ dual licensed as above, without any additional terms or conditions.
 | [Plugins contributed by the app itself](docs/design/20261120_01_APP_PLUGINS_PLAN.md) | 2026-11-20 | Implemented | `gradle::AppPlugin` and `Project::plugin`: the app's build.rs registers its own `MobileActivityPlugin` objects (fully qualified, outside libmobile's packages) with sources found relative to the crate root and optional permissions, manifest and `<application>` elements and AARs; written to a `GeneratedAppPlugins` object in the generated project and dispatched after libmobile's plugins; no earlier design existed; additive (0.5.5). Requested by the owner; released in 0.5.5 and taken up by libmorph 0.10.1 and libmorph-build 0.5.5. |
 | [Releasing the microphone, a capture stream closed until it is reopened](docs/design/20261207_01_CAPTURE_RELEASE_PLAN.md) | 2026-12-07 | In implementation | `CaptureStream::release()` stops and closes the AAudio input stream so Android no longer counts the app as recording, keeping the callback, its clock, the format and the preset, and `is_open()`; reopening is the existing `set_preset`; additive (0.5.10). Asked for by the owner, for libmorph's `pause_capture`; Released in 0.5.10 (renumbered from 0.5.9, which the unmerged `textcode` branch holds) and checked on the S23: each release ends Android's recording, and a reopen starts it again. |
 | [Plugin files, an app plugin described by its own TOML and registered by its root](docs/design/20261212_01_PLUGIN_FILES_PLAN.md) | 2026-12-12 | In implementation | Feature `plugin-files`: a TOML schema naming an app plugin's objects and contributions in groups (`main` by default), found as `libmobile-plugin.toml` at a source root, `META-INF/dev.highbay.libmobile/plugin.toml` inside an AAR or JAR, or a companion `<name>.libmobile.toml`, all searched by one call, `Project::plugin_root(path, group)`; local AARs and JARs added with `files(...)`; additive (0.5.12). Asked for by the owner after adsim's three constants; source-root and companion files and `plugin_root` being built first, for first-party plugins such as adsim. |
-| [Redraws on request, paced by vsync, and winit's control flow for the main loop](docs/design/20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN.md) | 2026-12-13 | In implementation | `android::request_redraw()`, `MobileApp::redraw_requested(app, vsync)` and `ControlFlow { Poll, Wait, WaitUntil }` from `MobileApp::control_flow()`, as winit's, with redraws paced by AChoreographer frame callbacks posted only while one is pending, and bridge reports waking a waiting loop; `poll_timeout` deprecated as the default; additive (0.5.13). Asked for by the owner so idle apps sleep; approved with its amendment (0.5.13, redraws stop at `Pause`, `Vsync` gives the period) and being built; libmorph's frames-on-request plan depends on it. |
+| [Redraws on request, paced by vsync, and winit's control flow for the main loop](docs/design/20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN.md) | 2026-12-13 | In implementation | `android::request_redraw()`, `MobileApp::redraw_requested(app, vsync)` and `ControlFlow { Poll, Wait, WaitUntil }` from `MobileApp::control_flow()`, as winit's, with redraws paced by AChoreographer frame callbacks posted only while one is pending, and bridge reports waking a waiting loop; `poll_timeout` deprecated as the default; additive (0.5.13). Asked for by the owner so idle apps sleep; approved with its amendment (0.5.13, redraws stop at `Pause`, `Vsync` gives the period) and released in 0.5.13, its phone checks open; libmorph's frames-on-request plan depends on it. |
