@@ -1596,3 +1596,47 @@ A departure in order, at the owner's request: 0.5.12 is released with steps 1 an
 ## 2026-12-13 01:00 EST — Redraws on request and control flow (plan 20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN)
 
 New planned work: `android::request_redraw()`, `MobileApp::redraw_requested` and `ControlFlow { Poll, Wait, WaitUntil }` from `MobileApp::control_flow()`, matching winit, with redraws paced by AChoreographer frame callbacks posted only while a redraw is pending, and bridge reports waking a waiting loop, so an idle app sleeps; asked for by the owner, for libmorph's frames-on-request plan. Draft, awaiting approval.
+
+## 2026-12-13 01:28 EST — Redraws on request as built: small departures (plan 20261213_01_REDRAW_AND_CONTROL_FLOW_PLAN)
+
+Steps 1 to 3 are built (`b6e3258`, `2fd3d92`, `48cffdc`). Small departures
+needed to make the plan work, none changing the public API it names:
+
+- Step 1, section 3.1: `RedrawState` also keeps whether the activity is
+  resumed (the 01:16 EST amendment: redraws stop at `Pause`), with
+  `resumed()`, `paused()`, `reset()`, `has_due()` (section 3.3's "a due
+  vsync"), `display_period()` and `period_nanos()`. `vsync` takes the
+  frame time and builds the `Vsync` itself, since it owns the period, and
+  returns whether the main loop must be woken. A window going, a `Pause`
+  and the end of a run forget the outstanding frame callback as well as
+  the unused vsync, so a callback Android holds for a hidden app can never
+  block later redraws; a second callback is harmless (a stray one is
+  ignored, and two for one frame make an interval of zero, not counted).
+- Step 1, the period: an interval over 100 ms between callbacks is not
+  counted, since callbacks are posted only on request and an idle gap
+  between two of them can be seconds.
+- `android::vsync_period()` returns a `Duration` (the amendment names the
+  function, not its type), to add to an `Instant` when scheduling a wake.
+- `src/control_flow.rs` is a private module; `ControlFlow` and `Vsync`
+  are reached as the plan names them, `libmobile::ControlFlow`,
+  `libmobile::Vsync` and through `libmobile::android`.
+- Step 2: the vsync thread prepares its looper with the ndk crate's
+  `ThreadLooper::prepare` (`ALOOPER_PREPARE_ALLOW_NON_CALLBACKS`, not 0);
+  it only polls for callbacks and wakes, so this changes nothing.
+- Step 2, the 5 s line: while a count is open the loop's wait is cut at
+  its end, so the line is logged on time and the loop then sleeps with no
+  further line; that timer is not counted as a wake.
+- Step 2, the examples: rustc warns about a deprecated trait method only
+  where it is called, not where an app implements it, so the `bitmap`,
+  `background`, `securestore` and `audiocapture` examples build with no
+  new warning and no edits; no `#[allow(deprecated)]` was needed.
+  libmobile's default `control_flow` calls it under a scoped
+  `#[allow(deprecated)]`.
+- Step 3: in the `wgpu` example a tap no longer opens the link, since the
+  plan gives the tap to the animation; `--es cmd open-link` still opens
+  it. The example logs `vsync_period` at each tap and every 600 frames,
+  for the amendment's `period_nanos` check.
+- Step 3's phone checks, and step 2's `period_nanos` check on the S23,
+  were not run at build time: the phone was in use by another app and its
+  thermal status was 3. They are logged as still to do in
+  `out/redraw/LOG.md`.
